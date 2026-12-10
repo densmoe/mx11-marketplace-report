@@ -1,4 +1,4 @@
-window.SCAN_DATE = '2026-12-09T02:45:30Z';
+window.SCAN_DATE = '2026-12-10T02:38:53Z';
 
 // Public build: deep-link-only UI (injected by pkg/publish)
 window.PUBLIC_REPORT = true;
