@@ -424,6 +424,63 @@ class DatabaseLayer {
     return this.query(`SELECT DISTINCT support_type FROM components WHERE support_type IS NOT NULL ORDER BY support_type`);
   }
 
+  // ── Post-quantum readiness: cryptography inventory (pkg/pqc) ───────────────
+  //
+  // Databases written before the inventory existed have no crypto_uses table;
+  // the page then says so instead of reporting "no cryptography found". The
+  // public build keeps the table but empties it (pkg/publish), and the page is
+  // not reachable there anyway.
+  hasCryptoData() {
+    return this._tableExists('crypto_uses');
+  }
+
+  // Every crypto use. The source of the file it lives in is in
+  // module_java_sources, like the files behind Java findings.
+  getCryptoUses() {
+    if (!this.hasCryptoData()) return [];
+    return this.query(`
+      SELECT id, component_id, module_id, source_module, file_path, line_number,
+             rule, api, algorithm, family, purpose, quantum
+      FROM crypto_uses
+      ORDER BY component_id, source_module, file_path, line_number`);
+  }
+
+
+  getCryptoLibraries() {
+    if (!this._tableExists('crypto_libraries')) return [];
+    return this.query(`
+      SELECT component_id, name, version, source, pq_capable, pq_note, source_file
+      FROM crypto_libraries
+      ORDER BY name, version`);
+  }
+
+  // Components the page reasons about: every component whose package carries
+  // Java (the only code the inventory reads), with listing metadata.
+  getCryptoComponents() {
+    if (!this.hasCryptoData()) return [];
+    return this.query(`
+      SELECT c.id, c.marketplace_id, c.name, c.content_type, c.support_type,
+             c.publisher, c.download_count, c.latest_version, c.last_publish_date,
+             MAX(COALESCE(m.has_java, 0)) AS has_java,
+             GROUP_CONCAT(DISTINCT LOWER(m.name)) AS own_modules
+      FROM components c
+      JOIN modules m ON m.component_id = c.id
+      GROUP BY c.id`);
+  }
+
+  // javasource folder name → the Marketplace Module components that publish a
+  // module of that name. A crypto use in a folder that maps to a *different*
+  // component is a bundled copy of that component's code, not the package's own.
+  getModuleOrigins() {
+    const rows = this.query(`
+      SELECT LOWER(m.name) AS folder, c.id, c.name, c.marketplace_id, c.download_count
+      FROM modules m JOIN components c ON c.id = m.component_id
+      WHERE c.content_type = 'Module'`);
+    const out = {};
+    for (const r of rows) (out[r.folder] = out[r.folder] || []).push(r);
+    return out;
+  }
+
   // ── Packaging: add-on modules, solutions and Studio Pro extensions ──────────
   //
   // Whether the DB carries packaging analysis at all. Databases written before it

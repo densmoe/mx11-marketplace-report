@@ -73,13 +73,14 @@ function applyHash() {
   _selectedTab = params.selectedTab || null;
 
   document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
-  const navKey = { component: 'components', widget: 'widgets', module: 'modules', issue: 'issues' }[view] || view;
+  const navKey = { component: 'components', widget: 'widgets', module: 'modules', issue: 'issues',
+                   'pqc-issue': 'pqc-issues', 'pqc-library': 'pqc-libraries' }[view] || view;
   const link = document.querySelector(`[data-view="${navKey}"]`);
   if (link) link.classList.add('active');
 
   // List views restore their filter state from URL params so a copied link
   // reproduces the exact filtered view. Non-list views leave filters untouched.
-  const LIST_VIEWS = { components: 1, widgets: 1, modules: 1, 'starter-apps': 1, experiments: 1 };
+  const LIST_VIEWS = { components: 1, widgets: 1, modules: 1, 'starter-apps': 1, experiments: 1, pqc: 1, 'pqc-ours': 1 };
   if (LIST_VIEWS[view]) _applyCompFilterParams(params);
   // The packaging pages keep their own (much smaller) filter state.
   if (PACKAGING_PAGES[view]) _pkgApplyParams(params);
@@ -97,6 +98,12 @@ function applyHash() {
     case 'addons':        renderPackagingPage('addons'); break;
     case 'extensions':    renderPackagingPage('extensions'); break;
     case 'solutions':     renderPackagingPage('solutions'); break;
+    case 'pqc':           renderComponentList('pqc'); break;
+    case 'pqc-ours':      renderComponentList('pqc-ours'); break;
+    case 'pqc-issues':    renderPqcIssues(); break;
+    case 'pqc-issue':     id ? renderPqcIssueDetail(id) : renderPqcIssues(); break;
+    case 'pqc-libraries': renderPqcLibraries(); break;
+    case 'pqc-library':   id ? renderPqcLibraryDetail(id) : renderPqcLibraries(); break;
     case 'teams':         renderTeams(); break;
     case 'issues':        renderIssues(); break;
     case 'issue':         id ? renderIssueDetail(id) : renderIssues(); break;
@@ -213,6 +220,11 @@ function initApp() {
   if (dbLayer.hasPackagingData()) {
     document.querySelectorAll('[data-nav-packaging]').forEach(el => el.classList.remove('hidden'));
   }
+  // Reveal the PQC section only when the DB carries the crypto inventory.
+  // The public build empties crypto_uses, so a non-empty check keeps it hidden there.
+  if (dbLayer.hasCryptoData() && dbLayer.query('SELECT 1 FROM crypto_uses LIMIT 1').length) {
+    document.querySelectorAll('[data-nav-pqc]').forEach(el => el.classList.remove('hidden'));
+  }
   // Reveal the Experiments nav item only when the DB carries experimental findings.
   // The public (redacted) build empties those tables, so this stays hidden there.
   if (dbLayer.hasExperimentData()) {
@@ -267,7 +279,29 @@ function jsStr(s) {
 }
 
 function badge(label, colorClass, title = '') {
-  return `<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${colorClass}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
+  return `<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium whitespace-nowrap border ${colorClass}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
+}
+
+// Page header with a count on the right: title, one-line subtitle, and an
+// optional note line in the same size, set apart by colour and an icon.
+function pageHeader(title, subtitle, note, countHtml, countId) {
+  return `
+    <div class="mb-5 flex items-start justify-between gap-8">
+      <div class="min-w-0">
+        <h2 class="text-2xl font-semibold text-white">${esc(title)}</h2>
+        ${subtitle ? `<p class="text-sm text-gray-400 mt-1">${esc(subtitle)}</p>` : ''}
+        ${note ? `<p class="text-sm text-amber-300/70 mt-1 flex items-center gap-1.5">
+          <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <span>${esc(note)}</span></p>` : ''}
+      </div>
+      ${countHtml != null ? `<div ${countId ? `id="${countId}"` : ''} class="text-right flex-shrink-0">${countHtml}</div>` : ''}
+    </div>`;
+}
+
+// "562" over "of 659 packages with Java code"; just the total when unfiltered.
+function statCount(shown, total, noun) {
+  return `<div class="text-2xl font-semibold text-white tabular-nums leading-tight">${shown.toLocaleString()}</div>
+    <div class="text-xs text-gray-500 mt-0.5">${shown === total ? '' : `of ${total.toLocaleString()} `}${esc(noun)}</div>`;
 }
 
 function supportBadge(supportType) {
@@ -2306,6 +2340,9 @@ const COLUMN_FILTER_OPTS = {
 // Normalized status of a badge column for a component (4-state facet vocabulary).
 function _columnStatus(c, key) {
   if (key === 'managed') return MANAGED_BADGE[managedStatus(c)][0];
+  if (key === 'pqc') return pqcStatus(c);
+  if (key === 'pqc_found') return pqcFoundStatus(c);
+  if (key.startsWith('pqc_')) return pqcImpactStatus(c, key.slice(4));
   const fs = componentFacetStatus(c);
   if (key === 'dojofree') return (fs['react-client'].dojoWidgets > 0) ? 'breaking' : 'compatible';
   return fs[key] ? fs[key].status : 'na';
@@ -2392,6 +2429,7 @@ function _buildListRows(components, cfg) {
     }).join('');
     const onclick = _currentListView === 'experiments'
       ? `navigateTo('component','${c.marketplace_id}',{showExperiments:'1',selectedTab:'experiments'})`
+      : cfg.detailTab ? `navigateTo('component','${c.marketplace_id}',{selectedTab:'${cfg.detailTab}'})`
       : `navigateTo('component','${c.marketplace_id}')`;
     return `<tr class="hover:bg-dark-hover cursor-pointer transition-colors" onclick="${onclick}">${cells}</tr>`;
   }).join('');
@@ -2407,7 +2445,7 @@ let _incrObserver = null;
 function _renderListRows(tbody, components, cfg) {
   if (_incrObserver) { _incrObserver.disconnect(); _incrObserver = null; }
   if (!components.length) {
-    tbody.innerHTML = `<tr><td colspan="${_effectiveColumns(cfg).length}" class="px-4 py-8 text-center text-gray-500">No ${esc(cfg.noun)}s match filters</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${_effectiveColumns(cfg).length}" class="px-4 py-8 text-center text-gray-500">No ${esc(_listNoun(cfg, 2))} match filters</td></tr>`;
     _incr = null;
     return;
   }
@@ -2445,10 +2483,9 @@ function _rerenderList()               { _syncFiltersToURL(); renderComponentLis
 // Shared filtering + sorting pipeline used by every component list view.
 // All filtering is done in JS over the cached unfiltered getComponents() result.
 function _filteredComponents(cfg) {
-  let components = dbLayer.getComponents(); // cached, unfiltered
+  let components = _listScope(cfg);
   // Content type: category views fix it; the master view uses the Type filter.
-  if (cfg.contentType) components = components.filter(c => c.content_type === cfg.contentType);
-  else if (componentFilters.contentTypes.length) components = components.filter(c => componentFilters.contentTypes.includes(c.content_type));
+  if (!cfg.contentType && componentFilters.contentTypes.length) components = components.filter(c => componentFilters.contentTypes.includes(c.content_type));
   if (componentFilters.supportTypes.length) components = components.filter(c => componentFilters.supportTypes.includes(c.support_type));
   if (componentFilters.statuses && componentFilters.statuses.length)
     components = components.filter(c => componentFilters.statuses.includes(componentOverallStatus(c)));
@@ -2493,9 +2530,21 @@ function _filteredComponents(cfg) {
       if (typeof av === 'number') return dir * (av - bv);
       return dir * String(av).localeCompare(String(bv));
     });
+  } else if (cfg.defaultSort) {
+    components = [...components].sort(cfg.defaultSort);
   }
   return components;
 }
+
+// The components a list view covers before any user filter: its fixed content
+// type, and its own scope predicate (the PQC pages list only packages with Java).
+function _listScope(cfg) {
+  let list = dbLayer.getComponents();
+  if (cfg.contentType) list = list.filter(c => c.content_type === cfg.contentType);
+  if (cfg.scope) list = list.filter(cfg.scope);
+  return list;
+}
+function _listNoun(cfg, n) { return n === 1 ? cfg.noun : (cfg.nounPlural || cfg.noun + 's'); }
 
 function _anyCompFilter() {
   const cols = Object.values(componentFilters.columnFilters).some(a => a && a.length);
@@ -2584,7 +2633,7 @@ function _badgeTh(col) {
   }).join('');
   return `<th class="px-1 py-3 w-16 align-middle">
     <div class="relative filter-combo flex justify-center">
-      <button onclick="event.stopPropagation(); _toggleCombo('${id}')"
+      <button onclick="event.stopPropagation(); _toggleCombo('${id}')"${col.title ? ` title="${esc(col.title)}"` : ''}
               class="text-xs font-medium ${active ? 'text-blue-400' : 'text-gray-400 hover:text-gray-200'} uppercase tracking-wider text-center leading-tight">
         ${col.label}${active ? '<span class="text-blue-400"> •</span>' : ''}
       </button>
@@ -2603,9 +2652,7 @@ function renderComponentList(view) {
   const components = _filteredComponents(cfg);
 
   // Count line / publisher list are scoped to this view's content type.
-  const scope = cfg.contentType
-    ? dbLayer.getComponents().filter(c => c.content_type === cfg.contentType)
-    : dbLayer.getComponents();
+  const scope = _listScope(cfg);
   const total = scope.length;
 
   const contentTypes = dbLayer.getDistinctContentTypes().map(r => r.content_type).filter(Boolean);
@@ -2668,7 +2715,7 @@ function renderComponentList(view) {
     items: supportTypes.map(st => ({ value: st, label: st })),
     selected: componentFilters.supportTypes, onToggle: 'toggleSupportFilter',
   });
-  const statusCombo = _comboFilter({
+  const statusCombo = cfg.hideStatusFilter ? '' : _comboFilter({
     id: 'combo-status', allLabel: 'All statuses', selLabel: 'Status',
     items: [
       { value: 'breaking',   label: 'Breaking' },
@@ -2713,7 +2760,7 @@ function renderComponentList(view) {
       ${statusCombo}
       ${teamCombo}
       ${moduleDepCombo}
-      <span class="text-xs text-gray-600 ml-1">Tip: click a column header (Mx11, React Client…) to filter by that column</span>
+      <span class="text-xs text-gray-600 ml-1">${esc(cfg.tip || 'Tip: click a column header (Mx11, React Client…) to filter by that column')}</span>
       <span id="comp-clear-wrap" class="ml-auto">${_clearAllBtn()}</span>
     </div>`;
 
@@ -2726,13 +2773,17 @@ function renderComponentList(view) {
   const countStr = components.length === total ? `${total.toLocaleString()}` : `${components.length.toLocaleString()} of ${total.toLocaleString()}`;
 
   const container = document.getElementById(cfg.containerId);
-  container.innerHTML = `
-    <div class="p-6">
-      <div class="mb-5">
+  // Views with a note (the PQC pages) use the compact header, count top right.
+  const header = cfg.note
+    ? pageHeader(cfg.title, cfg.blurb, cfg.note, statCount(components.length, total, _listNoun(cfg, total)), 'comp-count')
+    : `<div class="mb-5">
         <h2 class="text-2xl font-semibold text-white">${esc(cfg.title)}</h2>
         ${cfg.blurb ? `<p class="text-gray-500 text-sm mt-1.5 max-w-3xl leading-relaxed">${esc(cfg.blurb)}</p>` : ''}
-        <p id="comp-count" class="text-gray-400 text-sm mt-1">${countStr} ${esc(cfg.noun)}${total !== 1 ? 's' : ''} scanned</p>
-      </div>
+        <p id="comp-count" class="text-gray-400 text-sm mt-1">${countStr} ${esc(_listNoun(cfg, total))} scanned</p>
+      </div>`;
+  container.innerHTML = `
+    <div class="p-6">
+      ${header}
       ${filterBar}
       ${card(`
         <table class="min-w-full">
@@ -2753,12 +2804,13 @@ function _refreshComponentResults() {
   const container = document.getElementById(cfg.containerId);
   if (!container) return;
   const components = _filteredComponents(cfg);
-  const total = (cfg.contentType
-    ? dbLayer.getComponents().filter(c => c.content_type === cfg.contentType)
-    : dbLayer.getComponents()).length;
+  const total = _listScope(cfg).length;
   const countStr = components.length === total ? `${total.toLocaleString()}` : `${components.length.toLocaleString()} of ${total.toLocaleString()}`;
   const countEl = container.querySelector('#comp-count');
-  if (countEl) countEl.textContent = `${countStr} ${cfg.noun}${total !== 1 ? 's' : ''} scanned`;
+  if (countEl) {
+    if (cfg.note) countEl.innerHTML = statCount(components.length, total, _listNoun(cfg, total));
+    else countEl.textContent = `${countStr} ${_listNoun(cfg, total)} scanned`;
+  }
   const tbody = container.querySelector('#comp-tbody');
   if (tbody) _renderListRows(tbody, components, cfg);
   const clearWrap = container.querySelector('#comp-clear-wrap');
@@ -3030,6 +3082,7 @@ function renderComponentDetail(marketplaceId) {
     const javaFindings   = dbLayer.getComponentJavaFindings(internalId);
     const jsFindings     = dbLayer.getComponentJSFindings(internalId);
     const bundledWidgets = widgets.filter(w => w.bundled_in_module);
+    const pqcRow = _pqcDetailRow(internalId);
 
     // Load Java source (only files with findings) and index which lines have
     // findings, so the source viewer can highlight them on click. Java experiment
@@ -3077,6 +3130,7 @@ function renderComponentDetail(marketplaceId) {
       ...(javaFindings.length > 0 ? [{ key: 'java', label: `Java Issues (${javaFindings.length})` }] : []),
       ...(jsFindings.length > 0 ? [{ key: 'jsactions', label: `JS Actions (${jsFindings.length})` }] : []),
       ...(bundledWidgets.length > 0 ? [{ key: 'widgets', label: `Widgets (${bundledWidgets.length})` }] : []),
+      ...(pqcRow ? [{ key: 'pqc', label: 'PQC Readiness' }] : []),
       { key: 'versions',  label: versionsLabel },
       // Experiments is the last tab, and only present when navigated in with showExperiments.
       ...(expFindings.length > 0 ? [{ key: 'experiments', label: `Experiments (${expFindings.length})` }] : []),
@@ -3108,6 +3162,10 @@ function renderComponentDetail(marketplaceId) {
       ${bundledWidgets.length > 0 ? `
       <div data-comp-panel="widgets" class="${_compDetailTab !== 'widgets' ? 'hidden' : ''}">
         ${buildWidgetTable(bundledWidgets)}
+      </div>` : ''}
+      ${pqcRow ? `
+      <div data-comp-panel="pqc" class="${_compDetailTab !== 'pqc' ? 'hidden' : ''}">
+        ${buildPqcPanel(pqcRow)}
       </div>` : ''}
       <div data-comp-panel="versions" class="${_compDetailTab !== 'versions' ? 'hidden' : ''}">
         ${buildVersionHistoryPanel(versions)}
@@ -4191,7 +4249,7 @@ function buildExperimentsPanel(modules, expFindings) {
 // Highlights every line in that file that has a finding and scrolls to `line`.
 // colId/splitId let the same viewer serve multiple panels (Java + Experiments)
 // without duplicate DOM ids clashing.
-function showJavaSource(moduleId, filePath, line, colId = 'java-source-col', splitId = 'java-findings-col') {
+function showJavaSource(moduleId, filePath, line, colId = 'java-source-col', splitId = 'java-findings-col', hlKind = 'java') {
   const key = moduleId + '\x1f' + filePath;
   const src = _javaSources[key];
   const col = document.getElementById(colId);
@@ -4205,7 +4263,7 @@ function showJavaSource(moduleId, filePath, line, colId = 'java-source-col', spl
     return;
   }
 
-  const hlLines = _javaFindingLines[key] || new Set();
+  const hlLines = (hlKind === 'crypto' ? _cryptoFindingLines : _javaFindingLines)[key] || new Set();
   const lines = src.replace(/\r\n/g, '\n').split('\n');
 
   // Syntax-highlight the whole file once, then split back into lines so we can
@@ -4565,10 +4623,10 @@ function parseExpLocs(raw) {
 // Render locations as a directory-grouped tree, one row per file with a match count.
 // When moduleId is given and source is available, each file links into the source
 // viewer scrolled to the first match (every matched line stays highlighted).
-function buildLocationTree(locs, moduleId, colId = 'java-source-col', splitId = 'java-findings-col') {
+function buildLocationTree(locs, moduleId, colId = 'java-source-col', splitId = 'java-findings-col', hlKind = 'java') {
   return buildFileTree(locs, {
     hasSource: path => moduleId != null && _javaSources[moduleId + '\x1f' + path] != null,
-    onClick: (path, line) => `showJavaSource(${moduleId}, ${jsStr(path)}, ${line}, '${colId}', '${splitId}')`,
+    onClick: (path, line) => `showJavaSource(${moduleId}, ${jsStr(path)}, ${line}, '${colId}', '${splitId}', '${hlKind}')`,
   });
 }
 
@@ -6102,4 +6160,875 @@ function buildPackagingCard(comp, packagingModules) {
       ${nestedList}
       ${layoutHTML}
     </div>`);
+}
+
+// =============================================================================
+// PQC Readiness (crypto inventory from pkg/pqc)
+// =============================================================================
+//
+// One sidebar section, built from the same parts as the rest of the report:
+//   pqc            component list (shared list machinery, PQC columns)
+//   pqc-ours       the same list, limited to Mendix/Siemens, with teams
+//   pqc-issues     issue catalog, mirrors Issues; pqc-issue/<id> is its detail
+//   pqc-libraries  bundled crypto libraries; pqc-library/<key> is its detail
+// plus the PQC Readiness tab on the component detail page.
+//
+// An issue is one kind of quantum-vulnerable use: algorithm x purpose, for
+// example "RSA signing". Its impact says what a quantum computer does to it:
+//   exposure  encryption, key agreement: recorded data can be decrypted later
+//   forgery   signing, key generation: what the component signs can be forged
+//   trust     verification: it accepts signatures that can be forged
+//   review    algorithm chosen at runtime: not classifiable from source
+// Key parsing, AES/HMAC and SSH transport are context, not issues.
+//
+// A use in a javasource folder that belongs to a different Marketplace module
+// is a bundled copy. It still affects the package, because the code ships in
+// it, but the module it was copied from is where the fix belongs.
+
+const PQC_NOTE = 'This scanner is vibe-coded and can make mistakes. Questions or a wrong result? Message Dennis Möller on Slack.';
+
+const PQC_IMPACT = {
+  exposure: { rank: 0, label: 'Data exposure', cls: 'bg-red-500/10 text-red-400 border-red-500/20',
+    help: 'Encrypts data or agrees keys with a quantum-vulnerable algorithm. An attacker can record the data today and decrypt it once a quantum computer exists.',
+    next: 'Make the algorithm configurable and plan a move to ML-KEM. Data encrypted before the move stays exposed.' },
+  forgery: { rank: 1, label: 'Forgeable signatures', cls: 'bg-orange-500/10 text-orange-400 border-orange-500/20',
+    help: 'Creates signatures or key pairs with a quantum-vulnerable algorithm. A quantum computer can forge the signatures.',
+    next: 'Make the algorithm configurable and plan a move to ML-DSA when the protocol supports it.' },
+  trust: { rank: 2, label: 'Trusts forgeable signatures', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
+    help: 'Accepts signatures that another party made with a quantum-vulnerable algorithm. A quantum computer can forge them.',
+    next: 'Do not hard-code the algorithm. Take it from the issuer, so the component accepts ML-DSA when the issuer switches.' },
+  review: { rank: 3, label: 'Needs review', cls: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
+    help: 'Takes the algorithm name from a variable or parameter, so the scan cannot tell which algorithm runs.',
+    next: 'Find which algorithm names reach the call. If they include RSA or elliptic curves, treat it like the matching issue.' },
+};
+const PQC_IMPACT_ORDER = ['exposure', 'forgery', 'trust', 'review'];
+
+const PQC_ALGO = {
+  rsa:     { label: 'RSA',            cls: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20' },
+  ec:      { label: 'Elliptic curve', cls: 'bg-sky-500/10 text-sky-400 border-sky-500/20' },
+  dsa:     { label: 'DSA',            cls: 'bg-violet-500/10 text-violet-400 border-violet-500/20' },
+  dh:      { label: 'Diffie-Hellman', cls: 'bg-violet-500/10 text-violet-400 border-violet-500/20' },
+  openpgp: { label: 'OpenPGP',        cls: 'bg-pink-500/10 text-pink-400 border-pink-500/20' },
+  tls:     { label: 'TLS',            cls: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20' },
+  runtime: { label: 'Runtime',        cls: 'bg-slate-500/10 text-slate-400 border-slate-500/20' },
+};
+const PQC_ALGO_ORDER = ['rsa', 'ec', 'dsa', 'dh', 'openpgp', 'tls', 'runtime'];
+
+function _pqcAlgoKey(family) {
+  switch (family) {
+    case 'RSA': return 'rsa';
+    case 'EC': case 'ECDH': case 'EdDSA': case 'X25519': return 'ec';
+    case 'DSA': return 'dsa';
+    case 'DH': return 'dh';
+    case 'RSA/EC (OpenPGP)': return 'openpgp';
+    case 'TLS': return 'tls';
+    default: return 'runtime';
+  }
+}
+
+const PQC_PURPOSE_LABEL = {
+  'encryption': 'encryption', 'key-agreement': 'key agreement', 'signing': 'signing',
+  'verification': 'signature verification', 'key-generation': 'key generation', 'key-handling': 'key parsing',
+  'transport': 'SSH transport', 'tls-config': 'TLS configuration',
+};
+const PQC_PURPOSE_IMPACT = {
+  'encryption': 'exposure', 'key-agreement': 'exposure',
+  'signing': 'forgery', 'key-generation': 'forgery',
+  'verification': 'trust',
+};
+
+// The issue a use belongs to, or null for context (AES, key parsing, SSH).
+function _pqcIssueKey(u) {
+  if (u.quantum === 'unknown') return { id: 'runtime', algo: 'runtime', purpose: '', impact: 'review', title: 'Algorithm chosen at runtime' };
+  if (u.quantum === 'blocks-pq') return { id: 'tls-pinned', algo: 'tls', purpose: 'tls-config', impact: 'exposure', title: 'TLS pinned below 1.3' };
+  if (u.quantum !== 'vulnerable') return null;
+  const impact = PQC_PURPOSE_IMPACT[u.purpose];
+  if (!impact) return null;
+  const algo = _pqcAlgoKey(u.family);
+  const algoTitle = algo === 'ec' ? 'Elliptic-curve' : PQC_ALGO[algo].label;
+  return { id: algo + '-' + u.purpose, algo, purpose: u.purpose, impact, title: `${algoTitle} ${PQC_PURPOSE_LABEL[u.purpose]}` };
+}
+
+function _pqcIssueDescription(issue) {
+  if (issue.id === 'tls-pinned') return 'Pins TLS below version 1.3. Hybrid post-quantum key exchange (X25519MLKEM768) exists only in TLS 1.3, so this connection cannot use it.';
+  if (issue.id === 'runtime') return PQC_IMPACT.review.help;
+  const algo = issue.algo === 'ec' ? 'elliptic-curve' : PQC_ALGO[issue.algo].label;
+  return {
+    'encryption': `Encrypts or decrypts with ${algo} keys. An attacker can record the ciphertext today and decrypt it once a quantum computer exists.`,
+    'key-agreement': `Agrees shared keys with ${algo}. An attacker can record the exchange today and recover the key once a quantum computer exists.`,
+    'signing': `Creates ${algo} signatures. A quantum computer can forge them. Signatures made today stay trustworthy until one exists.`,
+    'key-generation': `Generates ${algo} key pairs. Whatever the keys sign or protect is open to a quantum computer.`,
+    'verification': `Checks ${algo} signatures that another party made, such as an identity provider or a webhook sender. A quantum computer can forge them.`,
+  }[issue.purpose] || '';
+}
+
+const PQC_OUR_PUBLISHERS = ['Mendix', 'Siemens'];
+function _pqcIsOurs(c) {
+  return PQC_OUR_PUBLISHERS.includes(c.publisher) || !!c.owning_team;
+}
+
+// ── Data ─────────────────────────────────────────────────────────────────────
+
+let _pqc = null;
+
+// byComp: component id → { hasJava, own, bundled, libs, issues: Map(issueId → { own, folders }) , status }
+// issues: id → issue with the components it affects.
+function pqcData() {
+  if (_pqc) return _pqc;
+  const byComp = {}, issues = {};
+  if (!dbLayer.hasCryptoData()) return (_pqc = { byComp, issues: [] , issueById: {} });
+
+  const origins = dbLayer.getModuleOrigins();
+  const usesBy = {}, libsBy = {};
+  for (const u of dbLayer.getCryptoUses()) (usesBy[u.component_id] = usesBy[u.component_id] || []).push(u);
+  for (const l of dbLayer.getCryptoLibraries()) (libsBy[l.component_id] = libsBy[l.component_id] || []).push(l);
+
+  for (const c of dbLayer.getCryptoComponents()) {
+    const ownFolders = new Set((c.own_modules || '').split(',').filter(Boolean));
+    const rec = { id: c.id, hasJava: !!c.has_java, own: [], bundled: [], libs: libsBy[c.id] || [], issues: new Map() };
+    for (const u of usesBy[c.id] || []) {
+      const o = origins[u.source_module] || [];
+      const isOwn = ownFolders.has(u.source_module) || !o.length || o.some(x => x.id === c.id);
+      u._origin = isOwn ? [] : o;
+      (isOwn ? rec.own : rec.bundled).push(u);
+      const k = _pqcIssueKey(u);
+      u._issue = k;
+      if (!k) continue;
+      const issue = issues[k.id] = issues[k.id] || { ...k, comps: new Map(), types: new Set(), apis: new Set() };
+      issue.apis.add(u.api);
+      const ic = issue.comps.get(c.id) || { own: false, folders: new Set() };
+      if (isOwn) ic.own = true; else ic.folders.add(u.source_module);
+      issue.comps.set(c.id, ic);
+      issue.types.add(c.content_type);
+      const rc = rec.issues.get(k.id) || { own: false, folders: new Set() };
+      if (isOwn) rc.own = true; else rc.folders.add(u.source_module);
+      rec.issues.set(k.id, rc);
+    }
+    byComp[c.id] = rec;
+  }
+  for (const rec of Object.values(byComp)) {
+    const impacts = [...rec.issues.keys()].map(id => issues[id].impact);
+    rec.status = impacts.some(i => i !== 'review') ? 'breaking'
+      : impacts.length ? 'warning'
+      : rec.hasJava ? 'compatible' : 'na';
+    rec.topImpact = impacts.sort((a, b) => PQC_IMPACT[a].rank - PQC_IMPACT[b].rank)[0] || null;
+    rec.folders = [...new Set([...rec.issues.values()].flatMap(v => [...v.folders]))];
+    rec.hasOwnIssues = [...rec.issues.values()].some(v => v.own);
+  }
+  const list = Object.values(issues).map(i => ({
+    ...i, componentCount: i.comps.size, appliesTo: [...i.types].filter(Boolean).sort(),
+  }));
+  _pqc = { byComp, issues: list, issueById: Object.fromEntries(list.map(i => [i.id, i])) };
+  return _pqc;
+}
+
+function _pqcRec(componentId) { return pqcData().byComp[componentId] || null; }
+function pqcStatus(c) { const r = _pqcRec(c.id); return r ? r.status : 'na'; }
+
+const PQC_STATUS_TIP = {
+  breaking: 'Uses quantum-vulnerable cryptography',
+  warning: 'Chooses an algorithm at runtime: needs review',
+  compatible: 'No quantum-vulnerable cryptography found in its Java code',
+  na: 'No Java code: not scanned',
+};
+const PQC_STATUS_RANK = { breaking: 0, warning: 1, compatible: 2, na: 3 };
+
+function pqcImpactBadge(impact) {
+  const m = PQC_IMPACT[impact];
+  return m ? badge(m.label, m.cls + ' whitespace-nowrap', m.help) : '';
+}
+function pqcAlgoTag(algo) {
+  const m = PQC_ALGO[algo] || PQC_ALGO.runtime;
+  return badge(m.label, m.cls + ' whitespace-nowrap');
+}
+
+// ── Component list columns (registered into COMPONENT_COLUMNS) ───────────────
+
+// One badge column per impact, like the facet columns on the Components page.
+// Header and badge stay short; the badge tooltip names the issues and where
+// they were found, and the detail tab has the rest.
+const PQC_IMPACT_COLUMNS = {
+  exposure: { key: 'pqc_exposure', label: 'Encrypt' },
+  forgery:  { key: 'pqc_forgery',  label: 'Sign' },
+  trust:    { key: 'pqc_trust',    label: 'Verify' },
+  review:   { key: 'pqc_review',   label: 'Runtime' },
+};
+
+// The issues of one impact that a component has: [{ issue, own, folders }].
+function _pqcImpactIssues(c, impact) {
+  const r = _pqcRec(c.id);
+  if (!r) return [];
+  const { issueById } = pqcData();
+  return [...r.issues.entries()]
+    .filter(([id]) => issueById[id].impact === impact)
+    .map(([id, v]) => ({ issue: issueById[id], ...v }));
+}
+
+function pqcImpactStatus(c, impact) {
+  const r = _pqcRec(c.id);
+  if (!r || !r.hasJava) return 'na';
+  if (!_pqcImpactIssues(c, impact).length) return 'compatible';
+  return impact === 'review' ? 'warning' : 'breaking';
+}
+
+function _pqcImpactTd(c, impact) {
+  const status = pqcImpactStatus(c, impact);
+  const found = _pqcImpactIssues(c, impact);
+  const tip = found.length
+    ? `${PQC_IMPACT[impact].label}: ` + found.map(f => {
+        const where = [f.own ? 'own code' : '', f.folders.size ? `bundled ${[...f.folders].join(', ')}` : ''].filter(Boolean).join(' + ');
+        return `${f.issue.title} (${where})`;
+      }).join('; ')
+    : `No ${PQC_IMPACT[impact].label.toLowerCase()} found`;
+  return facetBadge(status, tip);
+}
+
+// Where a component's PQC issues live: its own modules, a bundled copy of
+// another Marketplace module, or both. Same tag style as Type and Support.
+const PQC_FOUND = {
+  own:     { label: 'Own',     cls: 'bg-slate-500/10 text-slate-200 border-slate-500/30' },
+  bundled: { label: 'Bundled', cls: 'bg-gray-500/10 text-gray-400 border-gray-500/20' },
+  both:    { label: 'Both',    cls: 'bg-slate-500/10 text-slate-200 border-slate-500/30' },
+};
+function pqcFoundStatus(c) {
+  const r = _pqcRec(c.id);
+  if (!r || !r.issues.size) return 'none';
+  return r.hasOwnIssues && r.folders.length ? 'both' : r.hasOwnIssues ? 'own' : 'bundled';
+}
+function _pqcFoundInCell(c) {
+  const k = pqcFoundStatus(c);
+  if (k === 'none') return '<span class="text-gray-600 text-xs">—</span>';
+  const r = _pqcRec(c.id);
+  const tip = k === 'own' ? 'In the component\'s own modules'
+    : `${k === 'both' ? 'In its own modules and in a' : 'Only in a'} bundled copy of: ${r.folders.join(', ')}`;
+  return badge(PQC_FOUND[k].label, PQC_FOUND[k].cls, tip);
+}
+
+function _teamCell(c) {
+  return c.owning_team
+    ? `<span class="block max-w-[9rem] truncate text-sm text-gray-300" title="${esc(c.owning_team)}">${esc(c.owning_team)}</span>`
+    : '<span class="text-gray-600 text-xs">—</span>';
+}
+
+Object.assign(COMPONENT_COLUMNS, {
+  pqc:        { label: 'PQC', badge: true, filterKey: 'pqc', filterOpts: 'pqc', title: 'Any quantum-vulnerable cryptography',
+                render: c => facetBadge(pqcStatus(c), PQC_STATUS_TIP[pqcStatus(c)]) },
+  pqc_found:  { label: 'Found in', badge: true, filterKey: 'pqc_found', filterOpts: 'pqcfound',
+                title: 'Own: in the component\'s own modules. Bundled: in a copy of another Marketplace module.',
+                render: c => _pqcFoundInCell(c) },
+  team:       { label: 'Team', render: c => _teamCell(c) },
+});
+for (const [impact, col] of Object.entries(PQC_IMPACT_COLUMNS)) {
+  COMPONENT_COLUMNS[col.key] = {
+    label: col.label, badge: true, filterKey: col.key, filterOpts: impact === 'review' ? 'pqcreview' : 'pqcimpact',
+    title: `${PQC_IMPACT[impact].label}: ${PQC_IMPACT[impact].help}`,
+    render: c => _pqcImpactTd(c, impact),
+  };
+}
+COLUMN_FILTER_OPTS.pqc = [
+  { value: 'breaking',   label: 'Quantum-vulnerable' },
+  { value: 'warning',    label: 'Needs review' },
+];
+COLUMN_FILTER_OPTS.pqcfound = [
+  { value: 'own',     label: 'Own code' },
+  { value: 'bundled', label: 'Bundled copy' },
+  { value: 'both',    label: 'Both' },
+];
+COLUMN_FILTER_OPTS.pqcimpact = [
+  { value: 'breaking',   label: 'Found' },
+  { value: 'compatible', label: 'Not found' },
+];
+COLUMN_FILTER_OPTS.pqcreview = [
+  { value: 'warning',    label: 'Found' },
+  { value: 'compatible', label: 'Not found' },
+];
+
+// The component pages list only packages with at least one PQC issue; a
+// package with no findings has nothing to act on.
+function _pqcHasFindings(c) {
+  const r = _pqcRec(c.id);
+  return !!(r && r.issues.size);
+}
+
+const _pqcListSort = (a, b) =>
+  PQC_STATUS_RANK[pqcStatus(a)] - PQC_STATUS_RANK[pqcStatus(b)] || (b.download_count || 0) - (a.download_count || 0);
+
+Object.assign(VIEW_CONFIGS, {
+  'pqc': { containerId: 'pqc-view', title: 'PQC Readiness', noun: 'package with findings', nounPlural: 'packages with findings',
+    contentType: null, showTypeFilter: true, hideStatusFilter: true, detailTab: 'pqc',
+    scope: c => _pqcHasFindings(c), defaultSort: _pqcListSort,
+    blurb: 'Marketplace components whose Java code uses quantum-vulnerable cryptography.',
+    note: PQC_NOTE, tip: 'Tip: click a column header to filter. Hover a badge for details.',
+    columns: ['name', 'type', 'support', 'pqc', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps', 'updated'] },
+  'pqc-ours': { containerId: 'pqc-ours-view', title: 'Mendix & Siemens', noun: 'package with findings', nounPlural: 'packages with findings',
+    contentType: null, showTypeFilter: true, hideStatusFilter: true, detailTab: 'pqc',
+    scope: c => _pqcHasFindings(c) && _pqcIsOurs(c), defaultSort: _pqcListSort,
+    blurb: 'Components that Mendix or Siemens publish, or that an internal team owns.',
+    note: PQC_NOTE, tip: 'Tip: click a column header to filter. Hover a badge for details.',
+    columns: ['name', 'team', 'type', 'support', 'pqc', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps'] },
+});
+
+// ── Issues ───────────────────────────────────────────────────────────────────
+
+let pqcIssueFilters = { impacts: [], algos: [], types: [], search: '' };
+let pqcIssueSort = { by: 'impact', dir: 'asc' };
+
+function _pqcIssuePasses(i) {
+  const f = pqcIssueFilters;
+  if (f.impacts.length && !f.impacts.includes(i.impact)) return false;
+  if (f.algos.length && !f.algos.includes(i.algo)) return false;
+  if (f.types.length && !i.appliesTo.some(t => f.types.includes(t))) return false;
+  const q = (f.search || '').trim().toLowerCase();
+  if (q && !`${i.title} ${[...i.apis].join(' ')}`.toLowerCase().includes(q)) return false;
+  return true;
+}
+
+function _pqcSortIssues(list) {
+  const { by, dir } = pqcIssueSort;
+  const sgn = dir === 'asc' ? 1 : -1;
+  const val = i => by === 'impact' ? PQC_IMPACT[i.impact].rank : by === 'components' ? i.componentCount : i.title.toLowerCase();
+  return [...list].sort((a, b) => {
+    const av = val(a), bv = val(b);
+    const c = typeof av === 'number' ? av - bv : String(av).localeCompare(String(bv));
+    return c !== 0 ? sgn * c : b.componentCount - a.componentCount;
+  });
+}
+
+function _anyPqcIssueFilter() {
+  const f = pqcIssueFilters;
+  return f.impacts.length || f.algos.length || f.types.length || (f.search || '').trim().length;
+}
+function clearPqcIssueFilters() { pqcIssueFilters = { impacts: [], algos: [], types: [], search: '' }; renderPqcIssues(); }
+function _togglePqcIssueArr(key, v) {
+  const a = pqcIssueFilters[key], i = a.indexOf(v);
+  if (i >= 0) a.splice(i, 1); else a.push(v);
+  renderPqcIssues();
+}
+function togglePqcIssueImpact(v) { _openCombo = 'combo-pqc-impact'; _togglePqcIssueArr('impacts', v); }
+function togglePqcIssueAlgo(v)   { _openCombo = 'combo-pqc-algo';   _togglePqcIssueArr('algos', v); }
+function togglePqcIssueType(v)   { _openCombo = 'combo-pqc-type';   _togglePqcIssueArr('types', v); }
+function setPqcIssueSearch(v)    { pqcIssueFilters.search = v; _refreshPqcIssueRows(); }
+function setPqcIssueSort(key) {
+  if (pqcIssueSort.by === key) pqcIssueSort.dir = pqcIssueSort.dir === 'asc' ? 'desc' : 'asc';
+  else pqcIssueSort = { by: key, dir: (key === 'title' || key === 'impact') ? 'asc' : 'desc' };
+  renderPqcIssues();
+}
+function _pqcClearIssueBtn() {
+  return _anyPqcIssueFilter()
+    ? `<button onclick="clearPqcIssueFilters()" class="text-xs text-gray-500 hover:text-gray-200 px-2 py-1 rounded border border-dark-border hover:border-gray-500 transition-colors">Clear all</button>`
+    : '';
+}
+
+function _pqcIssueRowsHtml(list) {
+  return list.map(i => `
+    <tr class="hover:bg-dark-hover cursor-pointer transition-colors" onclick="navigateTo('pqc-issue','${i.id}')">
+      <td class="px-4 py-3">${pqcImpactBadge(i.impact)}</td>
+      <td class="px-4 py-3">
+        <div class="text-sm text-white">${esc(i.title)}</div>
+        <div class="text-xs text-gray-500 mt-0.5 font-mono">${[...i.apis].map(esc).join(', ')}</div>
+      </td>
+      <td class="px-4 py-3">${appliesToCell(i.appliesTo)}</td>
+      <td class="px-4 py-3">${pqcAlgoTag(i.algo)}</td>
+      <td class="px-4 py-3 text-sm text-gray-300">${i.componentCount}</td>
+    </tr>`).join('')
+    || '<tr><td colspan="5" class="px-4 py-8 text-center text-gray-500">No issues match filters</td></tr>';
+}
+
+function _refreshPqcIssueRows() {
+  const all = pqcData().issues;
+  const list = _pqcSortIssues(all.filter(_pqcIssuePasses));
+  const tbody = document.getElementById('pqc-issues-tbody');
+  if (tbody) tbody.innerHTML = _pqcIssueRowsHtml(list);
+  const count = document.getElementById('pqc-issues-count');
+  if (count) count.innerHTML = statCount(list.length, all.length, 'issues');
+  const clear = document.getElementById('pqc-issues-clear-wrap');
+  if (clear) clear.innerHTML = _pqcClearIssueBtn();
+}
+
+function _pqcPageHeader(title, subtitle, countHtml, countId) {
+  return pageHeader(title, subtitle, PQC_NOTE, countHtml, countId);
+}
+
+function renderPqcIssues() {
+  const all = pqcData().issues;
+  const list = _pqcSortIssues(all.filter(_pqcIssuePasses));
+  const types = [...new Set(all.flatMap(i => i.appliesTo))].sort();
+  const presentAlgos = new Set(all.map(i => i.algo));
+
+  const impactCombo = _comboFilter({ id: 'combo-pqc-impact', allLabel: 'All impacts', selLabel: 'Impact',
+    items: PQC_IMPACT_ORDER.map(k => ({ value: k, label: PQC_IMPACT[k].label })), selected: pqcIssueFilters.impacts, onToggle: 'togglePqcIssueImpact' });
+  const algoCombo = _comboFilter({ id: 'combo-pqc-algo', allLabel: 'All algorithms', selLabel: 'Algorithm',
+    items: PQC_ALGO_ORDER.filter(k => presentAlgos.has(k)).map(k => ({ value: k, label: PQC_ALGO[k].label })), selected: pqcIssueFilters.algos, onToggle: 'togglePqcIssueAlgo' });
+  const typeCombo = _comboFilter({ id: 'combo-pqc-type', allLabel: 'All types', selLabel: 'Types',
+    items: types.map(t => ({ value: t, label: t })), selected: pqcIssueFilters.types, onToggle: 'togglePqcIssueType' });
+
+  const sortTh = (label, key) =>
+    `<th onclick="setPqcIssueSort('${key}')" class="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider cursor-pointer hover:text-gray-200">${label}${pqcIssueSort.by === key ? (pqcIssueSort.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`;
+
+  document.getElementById('pqc-issues-view').innerHTML = `
+    <div class="p-6">
+      ${_pqcPageHeader('PQC Issues', 'Kinds of quantum-vulnerable cryptography, and the components that use them.', statCount(list.length, all.length, 'issues'), 'pqc-issues-count')}
+      <div class="flex items-center gap-2 flex-wrap mb-4">
+        <div class="relative">
+          <svg class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0"/>
+          </svg>
+          <input type="text" placeholder="Search…" value="${esc(pqcIssueFilters.search)}" oninput="setPqcIssueSearch(this.value)"
+                 class="pl-9 pr-3 py-1.5 w-56 bg-dark-surface border border-dark-border rounded text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500/50"/>
+        </div>
+        ${impactCombo}
+        ${algoCombo}
+        ${typeCombo}
+        <span id="pqc-issues-clear-wrap" class="ml-auto">${_pqcClearIssueBtn()}</span>
+      </div>
+      ${card(`
+        <table class="min-w-full">
+          <thead class="bg-dark-bg/50"><tr>
+            ${sortTh('Impact', 'impact')}
+            ${sortTh('Issue', 'title')}
+            ${th('Applies to')}
+            ${th('Algorithm')}
+            ${sortTh('Components', 'components')}
+          </tr></thead>
+          <tbody id="pqc-issues-tbody" class="divide-y divide-dark-border">${_pqcIssueRowsHtml(list)}</tbody>
+        </table>`)}
+    </div>`;
+  if (_openCombo) { const p = document.getElementById(_openCombo); if (p) p.classList.remove('hidden'); }
+  showView('pqc-issues-view');
+}
+
+function _pqcBackLink(view, label) {
+  return `
+    <div class="mb-4">
+      <a href="#" onclick="navigateTo('${view}'); return false;" class="text-mx-blue hover:text-mx-blue/80 text-sm inline-flex items-center gap-1">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+        ${esc(label)}
+      </a>
+    </div>`;
+}
+
+function _pqcHasTeams() { return dbLayer.getDistinctTeams().length > 0; }
+
+function _pqcImpactCell(c) {
+  return c.prod_apps_mx10 > 0
+    ? `<div class="text-white text-sm font-medium">${c.prod_apps_mx10.toLocaleString()}</div><div class="text-xs text-gray-500">prod apps</div>`
+    : c.download_count > 0
+    ? `<div class="text-gray-300 text-sm">${c.download_count.toLocaleString()}</div><div class="text-xs text-gray-500">downloads</div>`
+    : '<span class="text-gray-600 text-xs">—</span>';
+}
+
+function _pqcByImpact(a, b) {
+  return (b.prod_apps_mx10 || 0) - (a.prod_apps_mx10 || 0)
+      || (b.download_count || 0) - (a.download_count || 0)
+      || String(a.name).localeCompare(String(b.name));
+}
+
+function renderPqcIssueDetail(issueId) {
+  const issue = pqcData().issueById[issueId];
+  if (!issue) { renderPqcIssues(); return; }
+  const compsById = Object.fromEntries(dbLayer.getComponents().map(c => [c.id, c]));
+  const comps = [...issue.comps.keys()].map(id => compsById[id]).filter(Boolean).sort(_pqcByImpact);
+  const scopeCount = Object.values(pqcData().byComp).filter(r => r.hasJava).length;
+  const teams = _pqcHasTeams();
+
+  // Where the code comes from: a bundled module fixes every package that copies it.
+  const viaFolder = {};
+  for (const [id, v] of issue.comps) for (const f of v.folders) (viaFolder[f] = viaFolder[f] || new Set()).add(id);
+  const origins = dbLayer.getModuleOrigins();
+  const viaNote = Object.entries(viaFolder).sort(([, a], [, b]) => b.size - a.size).map(([f, ids]) => {
+    const o = (origins[f] || [])[0];
+    const name = o ? `<a class="text-mx-blue hover:underline" href="#${buildHash({ view: 'component', id: o.marketplace_id, params: { selectedTab: 'pqc' } })}">${esc(o.name)}</a>` : `<span class="font-mono">${esc(f)}</span>`;
+    return `${ids.size} ship a copy of ${name}`;
+  });
+
+  const foundIn = c => {
+    const v = issue.comps.get(c.id);
+    const parts = [];
+    if (v.own) parts.push('<span class="text-sm text-gray-300">Own code</span>');
+    if (v.folders.size) parts.push(`<span class="text-xs text-gray-500">Bundled: <span class="font-mono">${[...v.folders].map(esc).join(', ')}</span></span>`);
+    return parts.join('<br>');
+  };
+
+  const rows = comps.map(c => `
+    <tr class="hover:bg-dark-hover cursor-pointer transition-colors" onclick="navigateTo('component','${c.marketplace_id}',{selectedTab:'pqc'})">
+      <td class="px-4 py-3"><div class="text-sm font-medium text-white">${esc(c.name)}</div>${c.publisher ? `<div class="text-xs text-gray-500 mt-0.5">${esc(c.publisher)}</div>` : ''}</td>
+      <td class="px-4 py-3">${contentTypeBadge(c.content_type)}</td>
+      <td class="px-4 py-3">${supportBadge(c.support_type)}</td>
+      <td class="px-4 py-3">${foundIn(c)}</td>
+      ${teams ? `<td class="px-4 py-3">${_teamCell(c)}</td>` : ''}
+      <td class="px-4 py-3 text-right whitespace-nowrap">${_pqcImpactCell(c)}</td>
+    </tr>`).join('');
+
+  document.getElementById('pqc-issue-view').innerHTML = `
+    <div class="p-6">
+      ${_pqcBackLink('pqc-issues', 'Back to PQC Issues')}
+      ${card(`
+        <div class="p-5">
+          <div class="flex items-start justify-between gap-3 mb-3">
+            <h2 class="text-xl font-semibold text-white">${esc(issue.title)}</h2>
+            ${pqcImpactBadge(issue.impact)}
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 mb-3">
+            ${pqcAlgoTag(issue.algo)}
+            ${appliesToCell(issue.appliesTo)}
+          </div>
+          <p class="text-sm text-gray-300">${esc(_pqcIssueDescription(issue))}</p>
+          <p class="text-sm text-gray-400 mt-2"><span class="text-gray-300 font-medium">Next step.</span> ${esc(PQC_IMPACT[issue.impact].next)}</p>
+          <p class="text-xs text-gray-500 mt-3">Detected through <span class="font-mono">${[...issue.apis].map(esc).join(', ')}</span>. ${esc(PQC_NOTE)}</p>
+        </div>`)}
+      <div class="mt-4">
+        <h3 class="text-base font-semibold text-white mb-1">Affected components
+          <span class="text-gray-500 font-normal text-sm">${comps.length} of ${scopeCount} packages with Java code — ranked by impact</span>
+        </h3>
+        ${viaNote.length ? `<p class="text-xs text-gray-500 mb-3">${viaNote.join(' · ')}. Fixing the original fixes the copies once they update.</p>` : '<div class="mb-3"></div>'}
+        ${card(`
+          <table class="min-w-full">
+            <thead class="bg-dark-bg/50"><tr>${th('Component')}${th('Type')}${th('Support')}${th('Found in')}${teams ? th('Team') : ''}<th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase tracking-wider">Impact</th></tr></thead>
+            <tbody class="divide-y divide-dark-border">${rows || `<tr><td colspan="6" class="px-4 py-8 text-center text-gray-500">No affected components</td></tr>`}</tbody>
+          </table>`)}
+      </div>
+    </div>`;
+  showView('pqc-issue-view');
+}
+
+// ── Libraries ────────────────────────────────────────────────────────────────
+//
+// A library is context, not a finding: shipping BouncyCastle says nothing about
+// using RSA. What it tells us is the upgrade path. Mendix 11 runs on Java 21,
+// which has no ML-KEM or ML-DSA, so BouncyCastle 1.79+ is the only way a module
+// gets post-quantum algorithms today. For JOSE, SAML and OpenPGP libraries the
+// standards are still drafts: there is nothing to upgrade to, and the action is
+// to keep the algorithm configurable.
+
+const PQC_LIB_META = {
+  bcprov:  { label: 'BouncyCastle provider', group: 'bc',
+    support: 'ML-KEM, ML-DSA and SLH-DSA since 1.79', next: 'Upgrade to bcprov-jdk18on 1.79 or later. The jdk15on line stopped at 1.70.' },
+  bcpkix:  { label: 'BouncyCastle PKIX', group: 'bc',
+    support: 'ML-DSA certificates since 1.79', next: 'Upgrade together with bcprov.' },
+  bcutil:  { label: 'BouncyCastle utilities', group: 'bc', support: 'Follows bcprov', next: 'Upgrade together with bcprov.' },
+  bctls:   { label: 'BouncyCastle TLS', group: 'bc', support: 'Follows bcprov', next: 'Upgrade together with bcprov.' },
+  bcjmail: { label: 'BouncyCastle S/MIME', group: 'bc', support: 'Follows bcprov', next: 'Upgrade together with bcprov.' },
+  bcpg:    { label: 'BouncyCastle OpenPGP', group: 'draft',
+    support: 'Post-quantum OpenPGP is an IETF draft', next: 'Nothing to upgrade to yet. Keep the key algorithm configurable.' },
+  'nimbus-jose-jwt': { label: 'Nimbus JOSE+JWT', group: 'draft',
+    support: 'ML-DSA for JOSE is an IETF draft', next: 'Nothing to upgrade to yet. Do not hard-code the JWS algorithm.' },
+  'java-jwt': { label: 'Auth0 java-jwt', group: 'draft',
+    support: 'ML-DSA for JOSE is an IETF draft', next: 'Nothing to upgrade to yet. Do not hard-code the JWS algorithm.' },
+  jjwt:    { label: 'JJWT', group: 'draft',
+    support: 'ML-DSA for JOSE is an IETF draft', next: 'Nothing to upgrade to yet. Do not hard-code the JWS algorithm.' },
+  jose4j:  { label: 'jose4j', group: 'draft',
+    support: 'ML-DSA for JOSE is an IETF draft', next: 'Nothing to upgrade to yet. Do not hard-code the JWS algorithm.' },
+  opensaml: { label: 'OpenSAML', group: 'draft',
+    support: 'No post-quantum XML Signature algorithms yet', next: 'Nothing to upgrade to yet. Keep the signature algorithm configurable.' },
+  xmlsec:  { label: 'Apache Santuario (xmlsec)', group: 'draft',
+    support: 'No post-quantum XML Signature algorithms yet', next: 'Nothing to upgrade to yet. Keep the signature algorithm configurable.' },
+  conscrypt: { label: 'Conscrypt', group: 'check',
+    support: 'Google\'s TLS provider: post-quantum key exchange depends on the version', next: 'Check that the shipped version offers X25519MLKEM768 for TLS 1.3.' },
+  tink:    { label: 'Google Tink', group: 'check',
+    support: 'Post-quantum key types depend on the version', next: 'Check the key templates the component uses.' },
+  wss4j:   { label: 'Apache WSS4J', group: 'draft',
+    support: 'No post-quantum XML Signature algorithms yet', next: 'Nothing to upgrade to yet. Keep the signature algorithm configurable.' },
+  jsch:    { label: 'JSch', group: 'check',
+    support: 'Depends on the version: SSH has hybrid post-quantum key exchange', next: 'Check that the shipped version negotiates sntrup761x25519 or mlkem768x25519.' },
+  sshj:    { label: 'sshj', group: 'check',
+    support: 'Depends on the version: SSH has hybrid post-quantum key exchange', next: 'Check that the shipped version negotiates sntrup761x25519 or mlkem768x25519.' },
+  sshd:    { label: 'Apache MINA SSHD', group: 'check',
+    support: 'Depends on the version: SSH has hybrid post-quantum key exchange', next: 'Check that the shipped version negotiates sntrup761x25519 or mlkem768x25519.' },
+};
+
+const PQC_LIB_GROUP = {
+  bc:    { label: 'Upgrade available', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' },
+  draft: { label: 'Waiting on standards', cls: 'bg-gray-500/10 text-gray-300 border-gray-500/20' },
+  check: { label: 'Check version', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/20' },
+  other: { label: 'Unknown', cls: 'bg-gray-500/10 text-gray-500 border-gray-500/20' },
+};
+
+function _pqcLibKey(name) {
+  let k = name.replace(/-jdk\d+(on|to\d+)?$/, '');
+  if (k.startsWith('jjwt')) k = 'jjwt';
+  if (k.startsWith('sshd-')) k = 'sshd';
+  if (k.startsWith('opensaml')) k = 'opensaml';
+  if (k.startsWith('conscrypt')) k = 'conscrypt';
+  return k;
+}
+
+// BouncyCastle's jdk15on line used "150" for 1.50 up to 1.68.
+function _pqcLibVersion(v) {
+  return /^1\d\d$/.test(v || '') ? `1.${v.slice(1)}` : v;
+}
+
+let _pqcLibs = null;
+function pqcLibraries() {
+  if (_pqcLibs) return _pqcLibs;
+  const out = {};
+  for (const [compId, rec] of Object.entries(pqcData().byComp)) {
+    for (const l of rec.libs) {
+      const key = _pqcLibKey(l.name);
+      const meta = PQC_LIB_META[key] || { label: key, group: 'other', support: '', next: '' };
+      const lib = out[key] = out[key] || { key, ...meta, comps: new Map(), versions: new Map() };
+      const cid = Number(compId);
+      const version = _pqcLibVersion(l.version);
+      const cv = lib.comps.get(cid) || { versions: new Set(), capable: false, artifacts: new Set() };
+      cv.versions.add(version);
+      cv.artifacts.add(l.name);
+      if (l.pq_capable === 'yes') cv.capable = true;
+      lib.comps.set(cid, cv);
+      const v = lib.versions.get(version) || { version, capable: l.pq_capable, artifacts: new Set(), comps: new Set() };
+      v.artifacts.add(l.name);
+      v.comps.add(cid);
+      lib.versions.set(version, v);
+    }
+  }
+  _pqcLibs = Object.values(out).sort((a, b) => b.comps.size - a.comps.size);
+  return _pqcLibs;
+}
+
+// "Upgrade needed" only means something where an upgrade exists (BouncyCastle).
+function _pqcLibOutdated(lib) {
+  return lib.group === 'bc' ? [...lib.comps.values()].filter(v => !v.capable).length : null;
+}
+
+function renderPqcLibraries() {
+  const libs = pqcLibraries();
+  const rows = libs.map(l => {
+    const outdated = _pqcLibOutdated(l);
+    const g = PQC_LIB_GROUP[l.group];
+    const vulnerableUsers = [...l.comps.keys()].filter(id => (_pqcRec(id) || {}).status === 'breaking').length;
+    return `
+      <tr class="hover:bg-dark-hover cursor-pointer transition-colors" onclick="navigateTo('pqc-library','${l.key}')">
+        <td class="px-4 py-3"><div class="text-sm text-white">${esc(l.label)}</div><div class="text-xs text-gray-500 mt-0.5 font-mono">${esc(l.key)}</div></td>
+        <td class="px-4 py-3">${badge(g.label, g.cls)}</td>
+        <td class="px-4 py-3 text-sm text-gray-400">${esc(l.support)}</td>
+        <td class="px-4 py-3 text-sm text-gray-300">${l.comps.size}</td>
+        <td class="px-4 py-3 text-sm">${vulnerableUsers ? `<span class="text-red-400">${vulnerableUsers}</span>` : '<span class="text-gray-500">0</span>'}</td>
+        <td class="px-4 py-3 text-sm">${outdated == null ? '<span class="text-gray-600">—</span>' : outdated ? `<span class="text-amber-400">${outdated}</span>` : '<span class="text-gray-500">0</span>'}</td>
+      </tr>`;
+  }).join('');
+
+  document.getElementById('pqc-libraries-view').innerHTML = `
+    <div class="p-6">
+      ${_pqcPageHeader('PQC Libraries', 'Bundled crypto libraries, and whether a post-quantum upgrade exists.', statCount(libs.length, libs.length, 'libraries'))}
+      ${card(`
+        <table class="min-w-full">
+          <thead class="bg-dark-bg/50"><tr>
+            ${th('Library')}${th('Status')}${th('Post-quantum support')}${th('Components')}
+            <th class="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider" title="Components that ship this library and also use quantum-vulnerable cryptography">Also vulnerable</th>
+            <th class="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider" title="Components on a version without post-quantum algorithms (BouncyCastle only)">Needs upgrade</th>
+          </tr></thead>
+          <tbody class="divide-y divide-dark-border">${rows || '<tr><td colspan="6" class="px-4 py-8 text-center text-gray-500">No cryptography libraries found</td></tr>'}</tbody>
+        </table>`)}
+    </div>`;
+  showView('pqc-libraries-view');
+}
+
+function renderPqcLibraryDetail(key) {
+  const lib = pqcLibraries().find(l => l.key === key);
+  if (!lib) { renderPqcLibraries(); return; }
+  const g = PQC_LIB_GROUP[lib.group];
+  const compsById = Object.fromEntries(dbLayer.getComponents().map(c => [c.id, c]));
+  const teams = _pqcHasTeams();
+  const showCapable = lib.group === 'bc';
+
+  // Components that need the upgrade most come first: old version and
+  // vulnerable crypto, then old version, then the rest.
+  const urgency = c => {
+    const v = lib.comps.get(c.id);
+    const vul = (_pqcRec(c.id) || {}).status === 'breaking';
+    return (showCapable && !v.capable ? 0 : 2) + (vul ? 0 : 1);
+  };
+  const comps = [...lib.comps.keys()].map(id => compsById[id]).filter(Boolean)
+    .sort((a, b) => urgency(a) - urgency(b) || _pqcByImpact(a, b));
+
+  const versions = [...lib.versions.values()].sort((a, b) => dbLayer.compareVersions(b.version, a.version));
+  const versionRows = versions.map(v => `
+    <tr>
+      <td class="px-4 py-2 text-sm font-mono text-gray-200">${esc(v.version)}</td>
+      <td class="px-4 py-2 text-xs font-mono text-gray-500">${[...v.artifacts].map(esc).join(', ')}</td>
+      ${showCapable ? `<td class="px-4 py-2">${v.capable === 'yes' ? facetBadge('compatible', 'Has ML-KEM and ML-DSA') : facetBadge('breaking', 'No post-quantum algorithms')}</td>` : ''}
+      <td class="px-4 py-2 text-sm text-gray-300">${v.comps.size}</td>
+    </tr>`).join('');
+
+  const rows = comps.map(c => {
+    const v = lib.comps.get(c.id);
+    return `
+      <tr class="hover:bg-dark-hover cursor-pointer transition-colors" onclick="navigateTo('component','${c.marketplace_id}',{selectedTab:'pqc'})">
+        <td class="px-4 py-3"><div class="text-sm font-medium text-white">${esc(c.name)}</div>${c.publisher ? `<div class="text-xs text-gray-500 mt-0.5">${esc(c.publisher)}</div>` : ''}</td>
+        <td class="px-4 py-3 text-sm font-mono text-gray-300">${[...v.versions].map(esc).join(', ')}</td>
+        ${showCapable ? `<td class="px-1 py-3 text-center w-16">${v.capable ? facetBadge('compatible', 'Ships a version with ML-KEM and ML-DSA') : facetBadge('breaking', 'Needs an upgrade for post-quantum algorithms')}</td>` : ''}
+        <td class="px-1 py-3 text-center w-16">${facetBadge(pqcStatus(c), PQC_STATUS_TIP[pqcStatus(c)])}</td>
+        <td class="px-4 py-3">${contentTypeBadge(c.content_type)}</td>
+        ${teams ? `<td class="px-4 py-3">${_teamCell(c)}</td>` : ''}
+        <td class="px-4 py-3 text-right whitespace-nowrap">${_pqcImpactCell(c)}</td>
+      </tr>`;
+  }).join('');
+
+  const centerTh = (label, title) => `<th class="px-1 py-3 w-16 text-center text-xs font-medium text-gray-400 uppercase tracking-wider" title="${esc(title)}">${label}</th>`;
+
+  document.getElementById('pqc-library-view').innerHTML = `
+    <div class="p-6">
+      ${_pqcBackLink('pqc-libraries', 'Back to PQC Libraries')}
+      ${card(`
+        <div class="p-5">
+          <div class="flex items-start justify-between gap-3 mb-3">
+            <h2 class="text-xl font-semibold text-white">${esc(lib.label)}</h2>
+            ${badge(g.label, g.cls)}
+          </div>
+          <p class="text-sm text-gray-300">${esc(lib.support)}.</p>
+          ${lib.next ? `<p class="text-sm text-gray-400 mt-2"><span class="text-gray-300 font-medium">Next step.</span> ${esc(lib.next)}</p>` : ''}
+          <p class="text-xs text-gray-500 mt-3">A library is not a finding: shipping it says nothing about which algorithms a component uses. ${esc(PQC_NOTE)}</p>
+        </div>`)}
+      <div class="mt-4">
+        <h3 class="text-base font-semibold text-white mb-3">Versions shipped</h3>
+        ${card(`<table class="min-w-full"><thead class="bg-dark-bg/50"><tr>${th('Version')}${th('Artifacts')}${showCapable ? th('PQC algorithms') : ''}${th('Components')}</tr></thead>
+          <tbody class="divide-y divide-dark-border">${versionRows}</tbody></table>`)}
+      </div>
+      <div class="mt-4">
+        <h3 class="text-base font-semibold text-white mb-3">Components
+          <span class="text-gray-500 font-normal text-sm">${comps.length} — ${showCapable ? 'outdated and quantum-vulnerable first' : 'ranked by impact'}</span>
+        </h3>
+        ${card(`
+          <table class="min-w-full">
+            <thead class="bg-dark-bg/50"><tr>${th('Component')}${th('Version')}${showCapable ? centerTh('PQC lib', 'Ships a version with post-quantum algorithms') : ''}${centerTh('PQC', 'Uses quantum-vulnerable cryptography in its Java code')}${th('Type')}${teams ? th('Team') : ''}<th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase tracking-wider">Impact</th></tr></thead>
+            <tbody class="divide-y divide-dark-border">${rows}</tbody>
+          </table>`)}
+      </div>
+    </div>`;
+  showView('pqc-library-view');
+}
+
+// ── Component detail: PQC Readiness tab ─────────────────────────────────────
+
+// file:line sets for crypto uses, keyed like _javaFindingLines, so the source
+// viewer highlights crypto lines on this tab and Java-issue lines on that one.
+let _cryptoFindingLines = {};
+
+// The PQC record for a component, or null when the tab has nothing to show.
+function _pqcDetailRow(componentId) {
+  const r = _pqcRec(componentId);
+  if (!r || (!r.own.length && !r.bundled.length && !r.libs.length)) return null;
+  return r;
+}
+
+function _pqcContextExplain(u) {
+  if (u.quantum === 'safe') return 'Symmetric cryptography. A quantum computer halves the effective key strength, so 256-bit keys stay safe.';
+  if (u.quantum === 'pq') return 'A post-quantum algorithm.';
+  if (u.quantum === 'negotiated') return 'The SSH library negotiates the key exchange. Post-quantum key exchange depends on the library version.';
+  if (u.purpose === 'key-handling') return 'Parses or loads keys. Not an issue on its own: the signing or verification that uses the keys is.';
+  return '';
+}
+
+function buildPqcPanel(r) {
+  const { issueById } = pqcData();
+  _cryptoFindingLines = {};
+  for (const u of [...r.own, ...r.bundled]) {
+    const key = u.module_id + '\x1f' + u.file_path;
+    (_cryptoFindingLines[key] || (_cryptoFindingLines[key] = new Set())).add(u.line_number);
+  }
+
+  // One card per issue (or, for context uses, per family and purpose).
+  function cards(uses, context) {
+    const map = new Map();
+    for (const u of uses) {
+      const k = context ? `${u.quantum}|${u.family}|${u.purpose}` : u._issue.id;
+      if (!map.has(k)) map.set(k, { issue: context ? null : issueById[u._issue.id], sample: u, module_id: u.module_id, algs: new Set(), apis: new Set(), locs: [] });
+      const g = map.get(k);
+      g.algs.add(u.algorithm);
+      if (u.api !== u.algorithm) g.apis.add(u.api);
+      g.locs.push({ path: u.file_path, line: u.line_number });
+    }
+    const list = [...map.values()];
+    if (!context) list.sort((a, b) => PQC_IMPACT[a.issue.impact].rank - PQC_IMPACT[b.issue.impact].rank);
+    return list.map(g => {
+      const head = g.issue
+        ? `<a href="#${buildHash({ view: 'pqc-issue', id: g.issue.id })}" class="inline-block px-2 py-0.5 ${PQC_IMPACT[g.issue.impact].cls} text-xs rounded border font-medium hover:underline">${esc(g.issue.title)}</a>
+           <span class="text-xs text-gray-400">${esc(PQC_IMPACT[g.issue.impact].label)}</span>`
+        : `<span class="inline-block px-2 py-0.5 bg-gray-500/10 text-gray-300 border-gray-500/20 text-xs rounded border font-medium">${esc(g.sample.family)} · ${esc(PQC_PURPOSE_LABEL[g.sample.purpose] || g.sample.purpose)}</span>`;
+      const text = g.issue ? _pqcIssueDescription(g.issue) : _pqcContextExplain(g.sample);
+      const border = g.issue ? (g.issue.impact === 'review' ? 'border-sky-500/20' : 'border-red-500/20') : 'border-dark-border';
+      const bg = g.issue ? (g.issue.impact === 'review' ? 'bg-sky-500/5' : 'bg-red-500/5') : 'bg-dark-bg/30';
+      return `
+        <div class="rounded-lg border ${border} overflow-hidden">
+          <div class="px-4 py-3 ${bg} flex items-start justify-between gap-4">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2 mb-1.5 flex-wrap">${head}</div>
+              <p class="text-xs text-gray-300 leading-relaxed">${esc(text)}</p>
+              <div class="text-[11px] text-gray-500 mt-1.5">
+                <span class="font-mono text-gray-400">${[...g.algs].map(esc).join(', ')}</span>
+                ${g.apis.size ? `<span class="mx-1">via</span><span class="font-mono">${[...g.apis].map(esc).join(', ')}</span>` : ''}
+              </div>
+            </div>
+            <div class="text-right flex-shrink-0 pt-0.5">
+              <div class="text-sm font-semibold text-gray-300">${g.locs.length}</div>
+              <div class="text-xs text-gray-600">use${g.locs.length !== 1 ? 's' : ''}</div>
+            </div>
+          </div>
+          <div class="px-4 py-3 border-t ${border} bg-dark-bg/60">
+            <div class="text-xs text-gray-600 uppercase tracking-wider mb-2">Source locations</div>
+            ${buildLocationTree(g.locs, g.module_id, 'pqc-source-col', 'pqc-findings-col', 'crypto')}
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  function section(title, dotCls, note, html) {
+    if (!html) return '';
+    return `
+      <div class="mb-6">
+        <div class="flex items-center gap-2 mb-1">
+          <div class="w-2 h-2 rounded-full ${dotCls}"></div>
+          <h3 class="text-sm font-semibold text-gray-200">${title}</h3>
+        </div>
+        ${note ? `<p class="text-xs text-gray-500 mb-3 ml-4">${note}</p>` : '<div class="mb-3"></div>'}
+        <div class="space-y-3">${html}</div>
+      </div>`;
+  }
+
+  const ownIssues = r.own.filter(u => u._issue);
+  const ownContext = r.own.filter(u => !u._issue);
+
+  const byFolder = {};
+  for (const u of r.bundled.filter(u => u._issue)) (byFolder[u.source_module] = byFolder[u.source_module] || []).push(u);
+  const bundled = Object.entries(byFolder).map(([folder, uses]) => {
+    const origins = (uses[0]._origin || []).map(o =>
+      `<a class="text-mx-blue hover:underline" href="#${buildHash({ view: 'component', id: o.marketplace_id, params: { selectedTab: 'pqc' } })}">${esc(o.name)}</a>`).join(', ');
+    return section(`In a bundled copy of <span class="font-mono">${esc(folder)}</span>`, 'bg-gray-500',
+      `This package ships a copy of ${origins || 'another module'}. The fix belongs there; this package picks it up when it updates the copy.`, cards(uses, false));
+  }).join('');
+
+  const status = r.status;
+  const statusText = {
+    breaking: 'Uses quantum-vulnerable cryptography.',
+    warning: 'Chooses an algorithm at runtime. Needs review.',
+    compatible: 'No quantum-vulnerable cryptography found in its Java code.',
+    na: 'No Java code.',
+  }[status];
+
+  const libsHtml = r.libs.length ? card(`
+    <table class="min-w-full">
+      <thead class="bg-dark-bg/50"><tr>${th('Library')}${th('Version')}${th('Post-quantum algorithms')}</tr></thead>
+      <tbody class="divide-y divide-dark-border">${r.libs.map(l => `
+        <tr class="hover:bg-dark-hover cursor-pointer transition-colors" onclick="navigateTo('pqc-library','${_pqcLibKey(l.name)}')">
+          <td class="px-4 py-2 text-sm font-mono text-gray-200">${esc(l.name)}</td>
+          <td class="px-4 py-2 text-sm font-mono text-gray-300">${esc(_pqcLibVersion(l.version))}</td>
+          <td class="px-4 py-2 text-xs ${l.pq_capable === 'yes' ? 'text-emerald-400' : 'text-gray-500'}">${l.pq_capable === 'yes' ? 'Yes' : l.pq_capable === 'no' ? 'No' : 'Unknown'}</td>
+        </tr>`).join('')}</tbody>
+    </table>`) : '';
+
+  const body = `
+    ${section('In its own code', 'bg-red-500', '', cards(ownIssues, false))}
+    ${bundled}
+    ${section('Other cryptography', 'bg-gray-500', 'Context, not issues.', cards(ownContext, true))}
+    ${!r.own.length && !r.bundled.length ? '<div class="text-center py-6 text-sm text-gray-500">No Java code in this package selects a cryptographic algorithm.</div>' : ''}
+    ${r.libs.length ? section('Cryptography libraries', 'bg-gray-500', 'Context, not issues. A library says what a component could use, not what it does use.', libsHtml) : ''}`;
+
+  return `
+    <div class="mb-5 flex items-center gap-3 rounded-lg border border-dark-border bg-dark-surface px-4 py-3">
+      ${facetBadge(status, PQC_STATUS_TIP[status])}
+      <div class="text-sm text-gray-300">${esc(statusText)}</div>
+      <div class="ml-auto text-xs text-gray-500 max-w-md text-right">${esc(PQC_NOTE)}</div>
+    </div>
+    <div class="flex gap-4 items-start">
+      <div id="pqc-findings-col" class="flex-1 min-w-0">${body}</div>
+      <div id="pqc-source-col" class="hidden w-1/2 flex-shrink-0 sticky top-4"></div>
+    </div>`;
 }
