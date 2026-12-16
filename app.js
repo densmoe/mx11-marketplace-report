@@ -304,14 +304,14 @@ function statCount(shown, total, noun) {
     <div class="text-xs text-gray-500 mt-0.5">${shown === total ? '' : `of ${total.toLocaleString()} `}${esc(noun)}</div>`;
 }
 
-function supportBadge(supportType) {
+function supportBadge(supportType, tip) {
   const map = {
     'Platform':   'bg-blue-500/10 text-blue-400 border-blue-500/20',
     'Community':  'bg-purple-500/10 text-purple-400 border-purple-500/20',
     'Partner':    'bg-orange-500/10 text-orange-400 border-orange-500/20',
     'Deprecated': 'bg-gray-500/10 text-gray-500 border-gray-500/20',
   };
-  return badge(supportType || '—', map[supportType] || 'bg-gray-500/10 text-gray-500 border-gray-500/20');
+  return badge(supportType || '—', map[supportType] || 'bg-gray-500/10 text-gray-500 border-gray-500/20', tip);
 }
 
 function contentTypeBadge(ct) {
@@ -2340,7 +2340,7 @@ const COLUMN_FILTER_OPTS = {
 // Normalized status of a badge column for a component (4-state facet vocabulary).
 function _columnStatus(c, key) {
   if (key === 'managed') return MANAGED_BADGE[managedStatus(c)][0];
-  if (key === 'pqc') return pqcStatus(c);
+  if (key === 'pqc' || key === 'pqcscan') return pqcStatus(c);
   if (key === 'pqc_found') return pqcFoundStatus(c);
   if (key.startsWith('pqc_')) return pqcImpactStatus(c, key.slice(4));
   const fs = componentFacetStatus(c);
@@ -2354,7 +2354,7 @@ function _columnStatus(c, key) {
 const COMPONENT_COLUMNS = {
   name:        { label: 'Name', sortKey: 'name', render: c => `<div class="text-sm font-medium text-white">${esc(c.name)}</div>${c.publisher ? `<div class="text-xs text-gray-500 mt-0.5">${esc(c.publisher)}</div>` : ''}` },
   type:        { label: 'Type', render: c => contentTypeBadge(c.content_type) },
-  support:     { label: 'Support', render: c => supportBadge(c.support_type) },
+  support:     { label: 'Support', render: c => supportBadge(c.support_type, _pqcPlatformDeprecated(c) ? PQC_PLATFORM_DEPRECATED_TIP : '') },
   minmx:       { label: 'Min Mx', sortKey: 'min_mx_version', render: c => minMxCell(c) },
   builton:     { label: 'Built on', sortKey: 'min_mx_version', render: c => builtOnCell(c) },
   widgettype:  { label: 'Widget type', render: (c, ctx) => dominantWidgetTypeCell(c, ctx) },
@@ -2486,7 +2486,7 @@ function _filteredComponents(cfg) {
   let components = _listScope(cfg);
   // Content type: category views fix it; the master view uses the Type filter.
   if (!cfg.contentType && componentFilters.contentTypes.length) components = components.filter(c => componentFilters.contentTypes.includes(c.content_type));
-  if (componentFilters.supportTypes.length) components = components.filter(c => componentFilters.supportTypes.includes(c.support_type));
+  if (componentFilters.supportTypes.length) components = components.filter(c => _passesSupport(c, cfg));
   if (componentFilters.statuses && componentFilters.statuses.length)
     components = components.filter(c => componentFilters.statuses.includes(componentOverallStatus(c)));
 
@@ -2544,6 +2544,29 @@ function _listScope(cfg) {
   if (cfg.scope) list = list.filter(cfg.scope);
   return list;
 }
+// A view can count a component as another support type: the PQC pages count
+// MendixSSO as Platform, because the platform still runs it.
+function _passesSupport(c, cfg) {
+  const as = (cfg.supportAs && cfg.supportAs(c)) || c.support_type;
+  return componentFilters.supportTypes.includes(as);
+}
+
+// How many more components the view would list without the Support filter.
+// Shown on views that set hiddenHint, so a default filter never hides a
+// component without saying so.
+function _hiddenBySupportHint(cfg, shown) {
+  if (!cfg.hiddenHint || !componentFilters.supportTypes.length) return '';
+  const saved = componentFilters.supportTypes;
+  componentFilters.supportTypes = [];
+  const all = _filteredComponents(cfg).length;
+  componentFilters.supportTypes = saved;
+  const n = all - shown;
+  if (n <= 0) return '';
+  return `<div><button onclick="showAllSupportTypes()" class="text-xs text-gray-500 hover:text-gray-200 underline decoration-dotted mt-1"
+    title="Show them: select every Support type">+${n.toLocaleString()} hidden by the Support filter</button></div>`;
+}
+function showAllSupportTypes() { componentFilters.supportTypes = []; _rerenderList(); }
+
 function _listNoun(cfg, n) { return n === 1 ? cfg.noun : (cfg.nounPlural || cfg.noun + 's'); }
 
 function _anyCompFilter() {
@@ -2775,7 +2798,7 @@ function renderComponentList(view) {
   const container = document.getElementById(cfg.containerId);
   // Views with a note (the PQC pages) use the compact header, count top right.
   const header = cfg.note
-    ? pageHeader(cfg.title, cfg.blurb, cfg.note, statCount(components.length, total, _listNoun(cfg, total)), 'comp-count')
+    ? pageHeader(cfg.title, cfg.blurb, cfg.note, statCount(components.length, total, _listNoun(cfg, total)) + _hiddenBySupportHint(cfg, components.length), 'comp-count')
     : `<div class="mb-5">
         <h2 class="text-2xl font-semibold text-white">${esc(cfg.title)}</h2>
         ${cfg.blurb ? `<p class="text-gray-500 text-sm mt-1.5 max-w-3xl leading-relaxed">${esc(cfg.blurb)}</p>` : ''}
@@ -2808,7 +2831,7 @@ function _refreshComponentResults() {
   const countStr = components.length === total ? `${total.toLocaleString()}` : `${components.length.toLocaleString()} of ${total.toLocaleString()}`;
   const countEl = container.querySelector('#comp-count');
   if (countEl) {
-    if (cfg.note) countEl.innerHTML = statCount(components.length, total, _listNoun(cfg, total));
+    if (cfg.note) countEl.innerHTML = statCount(components.length, total, _listNoun(cfg, total)) + _hiddenBySupportHint(cfg, components.length);
     else countEl.textContent = `${countStr} ${_listNoun(cfg, total)} scanned`;
   }
   const tbody = container.querySelector('#comp-tbody');
@@ -6189,13 +6212,13 @@ const PQC_NOTE = 'This scanner is vibe-coded and can make mistakes. Questions or
 
 const PQC_IMPACT = {
   exposure: { rank: 0, label: 'Data exposure', cls: 'bg-red-500/10 text-red-400 border-red-500/20',
-    help: 'Encrypts data or agrees keys with a quantum-vulnerable algorithm. An attacker can record the data today and decrypt it once a quantum computer exists.',
+    help: 'Encrypts or decrypts data, or agrees keys, with a quantum-vulnerable algorithm. Both directions count: an attacker can record the data today and decrypt it once a quantum computer exists.',
     next: 'Make the algorithm configurable and plan a move to ML-KEM. Data encrypted before the move stays exposed.' },
   forgery: { rank: 1, label: 'Forgeable signatures', cls: 'bg-orange-500/10 text-orange-400 border-orange-500/20',
-    help: 'Creates signatures or key pairs with a quantum-vulnerable algorithm. A quantum computer can forge the signatures.',
+    help: 'Creates signatures or key pairs with a quantum-vulnerable algorithm, for example to sign JWTs or a self-signed certificate. A quantum computer can forge the signatures.',
     next: 'Make the algorithm configurable and plan a move to ML-DSA when the protocol supports it.' },
   trust: { rank: 2, label: 'Trusts forgeable signatures', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-    help: 'Accepts signatures that another party made with a quantum-vulnerable algorithm. A quantum computer can forge them.',
+    help: 'Verifies signatures that another party made with a quantum-vulnerable algorithm, for example JWTs, ID tokens or SAML responses. A quantum computer can forge them.',
     next: 'Do not hard-code the algorithm. Take it from the issuer, so the component accepts ML-DSA when the issuer switches.' },
   review: { rank: 3, label: 'Needs review', cls: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
     help: 'Takes the algorithm name from a variable or parameter, so the scan cannot tell which algorithm runs.',
@@ -6227,7 +6250,7 @@ function _pqcAlgoKey(family) {
 }
 
 const PQC_PURPOSE_LABEL = {
-  'encryption': 'encryption', 'key-agreement': 'key agreement', 'signing': 'signing',
+  'encryption': 'encryption/decryption', 'key-agreement': 'key agreement', 'signing': 'signing',
   'verification': 'signature verification', 'key-generation': 'key generation', 'key-handling': 'key parsing',
   'transport': 'SSH transport', 'tls-config': 'TLS configuration',
 };
@@ -6262,6 +6285,24 @@ function _pqcIssueDescription(issue) {
   }[issue.purpose] || '';
 }
 
+// What the code does, in the terms a security reviewer searches for: the rule
+// that found a use tells whether it is a JWT, SAML or certificate operation.
+const PQC_PROTOCOL = {
+  'jwt-auth0': 'JWT', 'jwt-nimbus-crypto': 'JWT', 'jwt-nimbus-alg': 'JWT', 'jwt-jose4j': 'JWT', 'jwt-jjwt': 'JWT',
+  'xmldsig': 'SAML/XML', 'opensaml-decrypt': 'SAML/XML', 'opensaml-verify': 'SAML/XML', 'xmlsec-uri': 'SAML/XML',
+  'bc-content-signer': 'X.509 certificate', 'openpgp': 'OpenPGP', 'tls-pinned': 'TLS', 'ssh': 'SSH',
+};
+function _pqcProtocol(u) { return PQC_PROTOCOL[u.rule] || 'Java crypto API'; }
+
+// MendixSSO is deprecated for customers, but the Mendix platform still runs
+// it, so the PQC pages keep it in scope: it counts as Platform for the
+// Support filter.
+const PQC_PLATFORM_DEPRECATED = new Set(['111349']);
+function _pqcPlatformDeprecated(c) {
+  return c.support_type === 'Deprecated' && PQC_PLATFORM_DEPRECATED.has(String(c.marketplace_id));
+}
+const PQC_PLATFORM_DEPRECATED_TIP = 'Deprecated for customers. The Mendix platform still uses it, so the PQC pages keep it in scope.';
+
 const PQC_OUR_PUBLISHERS = ['Mendix', 'Siemens'];
 function _pqcIsOurs(c) {
   return PQC_OUR_PUBLISHERS.includes(c.publisher) || !!c.owning_team;
@@ -6285,7 +6326,7 @@ function pqcData() {
 
   for (const c of dbLayer.getCryptoComponents()) {
     const ownFolders = new Set((c.own_modules || '').split(',').filter(Boolean));
-    const rec = { id: c.id, hasJava: !!c.has_java, own: [], bundled: [], libs: libsBy[c.id] || [], issues: new Map() };
+    const rec = { id: c.id, marketplace_id: c.marketplace_id, support_type: c.support_type, hasJava: !!c.has_java, own: [], bundled: [], libs: libsBy[c.id] || [], issues: new Map() };
     for (const u of usesBy[c.id] || []) {
       const o = origins[u.source_module] || [];
       const isOwn = ownFolders.has(u.source_module) || !o.length || o.some(x => x.id === c.id);
@@ -6296,12 +6337,14 @@ function pqcData() {
       if (!k) continue;
       const issue = issues[k.id] = issues[k.id] || { ...k, comps: new Map(), types: new Set(), apis: new Set() };
       issue.apis.add(u.api);
-      const ic = issue.comps.get(c.id) || { own: false, folders: new Set() };
+      const ic = issue.comps.get(c.id) || { own: false, folders: new Set(), protocols: new Set() };
       if (isOwn) ic.own = true; else ic.folders.add(u.source_module);
+      ic.protocols.add(_pqcProtocol(u));
       issue.comps.set(c.id, ic);
       issue.types.add(c.content_type);
-      const rc = rec.issues.get(k.id) || { own: false, folders: new Set() };
+      const rc = rec.issues.get(k.id) || { own: false, folders: new Set(), protocols: new Set() };
       if (isOwn) rc.own = true; else rc.folders.add(u.source_module);
+      rc.protocols.add(_pqcProtocol(u));
       rec.issues.set(k.id, rc);
     }
     byComp[c.id] = rec;
@@ -6328,7 +6371,7 @@ function pqcStatus(c) { const r = _pqcRec(c.id); return r ? r.status : 'na'; }
 const PQC_STATUS_TIP = {
   breaking: 'Uses quantum-vulnerable cryptography',
   warning: 'Chooses an algorithm at runtime: needs review',
-  compatible: 'No quantum-vulnerable cryptography found in its Java code',
+  compatible: 'Scanned: no quantum-vulnerable cryptography found in its Java code',
   na: 'No Java code: not scanned',
 };
 const PQC_STATUS_RANK = { breaking: 0, warning: 1, compatible: 2, na: 3 };
@@ -6377,7 +6420,7 @@ function _pqcImpactTd(c, impact) {
   const tip = found.length
     ? `${PQC_IMPACT[impact].label}: ` + found.map(f => {
         const where = [f.own ? 'own code' : '', f.folders.size ? `bundled ${[...f.folders].join(', ')}` : ''].filter(Boolean).join(' + ');
-        return `${f.issue.title} (${where})`;
+        return `${f.issue.title}, ${[...f.protocols].join(', ')} (${where})`;
       }).join('; ')
     : `No ${PQC_IMPACT[impact].label.toLowerCase()} found`;
   return facetBadge(status, tip);
@@ -6413,6 +6456,8 @@ function _teamCell(c) {
 Object.assign(COMPONENT_COLUMNS, {
   pqc:        { label: 'PQC', badge: true, filterKey: 'pqc', filterOpts: 'pqc', title: 'Any quantum-vulnerable cryptography',
                 render: c => facetBadge(pqcStatus(c), PQC_STATUS_TIP[pqcStatus(c)]) },
+  pqcscan:    { label: 'PQC', badge: true, filterKey: 'pqcscan', filterOpts: 'pqcscan', title: 'Any quantum-vulnerable cryptography. "No findings" means the Java code was scanned and nothing was found.',
+                render: c => facetBadge(pqcStatus(c), PQC_STATUS_TIP[pqcStatus(c)]) },
   pqc_found:  { label: 'Found in', badge: true, filterKey: 'pqc_found', filterOpts: 'pqcfound',
                 title: 'Own: in the component\'s own modules. Bundled: in a copy of another Marketplace module.',
                 render: c => _pqcFoundInCell(c) },
@@ -6429,6 +6474,10 @@ COLUMN_FILTER_OPTS.pqc = [
   { value: 'breaking',   label: 'Quantum-vulnerable' },
   { value: 'warning',    label: 'Needs review' },
 ];
+COLUMN_FILTER_OPTS.pqcscan = [
+  ...COLUMN_FILTER_OPTS.pqc,
+  { value: 'compatible', label: 'No findings' },
+];
 COLUMN_FILTER_OPTS.pqcfound = [
   { value: 'own',     label: 'Own code' },
   { value: 'bundled', label: 'Bundled copy' },
@@ -6443,12 +6492,19 @@ COLUMN_FILTER_OPTS.pqcreview = [
   { value: 'compatible', label: 'Not found' },
 ];
 
-// The component pages list only packages with at least one PQC issue; a
-// package with no findings has nothing to act on.
+// The Components page lists only packages with at least one PQC issue; a
+// package with no findings has nothing to act on. The Mendix & Siemens page
+// also lists the ones that were scanned clean, because a CBOM must cover
+// every module we ship, not only those with findings.
 function _pqcHasFindings(c) {
   const r = _pqcRec(c.id);
   return !!(r && r.issues.size);
 }
+function _pqcScanned(c) {
+  const r = _pqcRec(c.id);
+  return !!(r && r.hasJava);
+}
+const _pqcSupportAs = c => _pqcPlatformDeprecated(c) ? 'Platform' : null;
 
 const _pqcListSort = (a, b) =>
   PQC_STATUS_RANK[pqcStatus(a)] - PQC_STATUS_RANK[pqcStatus(b)] || (b.download_count || 0) - (a.download_count || 0);
@@ -6456,16 +6512,16 @@ const _pqcListSort = (a, b) =>
 Object.assign(VIEW_CONFIGS, {
   'pqc': { containerId: 'pqc-view', title: 'PQC Readiness', noun: 'package with findings', nounPlural: 'packages with findings',
     contentType: null, showTypeFilter: true, hideStatusFilter: true, detailTab: 'pqc',
-    scope: c => _pqcHasFindings(c), defaultSort: _pqcListSort,
+    scope: c => _pqcHasFindings(c), defaultSort: _pqcListSort, supportAs: _pqcSupportAs, hiddenHint: true,
     blurb: 'Marketplace components whose Java code uses quantum-vulnerable cryptography.',
     note: PQC_NOTE, tip: 'Tip: click a column header to filter. Hover a badge for details.',
     columns: ['name', 'type', 'support', 'pqc', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps', 'updated'] },
-  'pqc-ours': { containerId: 'pqc-ours-view', title: 'Mendix & Siemens', noun: 'package with findings', nounPlural: 'packages with findings',
+  'pqc-ours': { containerId: 'pqc-ours-view', title: 'Mendix & Siemens', noun: 'scanned package', nounPlural: 'scanned packages',
     contentType: null, showTypeFilter: true, hideStatusFilter: true, detailTab: 'pqc',
-    scope: c => _pqcHasFindings(c) && _pqcIsOurs(c), defaultSort: _pqcListSort,
-    blurb: 'Components that Mendix or Siemens publish, or that an internal team owns.',
+    scope: c => _pqcScanned(c) && _pqcIsOurs(c), defaultSort: _pqcListSort, supportAs: _pqcSupportAs, hiddenHint: true,
+    blurb: 'Components that Mendix or Siemens publish, or that an internal team owns. Packages without findings are listed too.',
     note: PQC_NOTE, tip: 'Tip: click a column header to filter. Hover a badge for details.',
-    columns: ['name', 'team', 'type', 'support', 'pqc', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps'] },
+    columns: ['name', 'team', 'type', 'support', 'pqcscan', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps'] },
 });
 
 // ── Issues ───────────────────────────────────────────────────────────────────
@@ -6653,8 +6709,9 @@ function renderPqcIssueDetail(issueId) {
     <tr class="hover:bg-dark-hover cursor-pointer transition-colors" onclick="navigateTo('component','${c.marketplace_id}',{selectedTab:'pqc'})">
       <td class="px-4 py-3"><div class="text-sm font-medium text-white">${esc(c.name)}</div>${c.publisher ? `<div class="text-xs text-gray-500 mt-0.5">${esc(c.publisher)}</div>` : ''}</td>
       <td class="px-4 py-3">${contentTypeBadge(c.content_type)}</td>
-      <td class="px-4 py-3">${supportBadge(c.support_type)}</td>
+      <td class="px-4 py-3">${supportBadge(c.support_type, _pqcPlatformDeprecated(c) ? PQC_PLATFORM_DEPRECATED_TIP : '')}</td>
       <td class="px-4 py-3">${foundIn(c)}</td>
+      <td class="px-4 py-3 text-sm text-gray-300 whitespace-nowrap">${esc([...issue.comps.get(c.id).protocols].join(', '))}</td>
       ${teams ? `<td class="px-4 py-3">${_teamCell(c)}</td>` : ''}
       <td class="px-4 py-3 text-right whitespace-nowrap">${_pqcImpactCell(c)}</td>
     </tr>`).join('');
@@ -6683,8 +6740,8 @@ function renderPqcIssueDetail(issueId) {
         ${viaNote.length ? `<p class="text-xs text-gray-500 mb-3">${viaNote.join(' · ')}. Fixing the original fixes the copies once they update.</p>` : '<div class="mb-3"></div>'}
         ${card(`
           <table class="min-w-full">
-            <thead class="bg-dark-bg/50"><tr>${th('Component')}${th('Type')}${th('Support')}${th('Found in')}${teams ? th('Team') : ''}<th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase tracking-wider">Impact</th></tr></thead>
-            <tbody class="divide-y divide-dark-border">${rows || `<tr><td colspan="6" class="px-4 py-8 text-center text-gray-500">No affected components</td></tr>`}</tbody>
+            <thead class="bg-dark-bg/50"><tr>${th('Component')}${th('Type')}${th('Support')}${th('Found in')}${th('Used for')}${teams ? th('Team') : ''}<th class="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase tracking-wider">Impact</th></tr></thead>
+            <tbody class="divide-y divide-dark-border">${rows || `<tr><td colspan="8" class="px-4 py-8 text-center text-gray-500">No affected components</td></tr>`}</tbody>
           </table>`)}
       </div>
     </div>`;
@@ -6930,9 +6987,10 @@ function buildPqcPanel(r) {
     const map = new Map();
     for (const u of uses) {
       const k = context ? `${u.quantum}|${u.family}|${u.purpose}` : u._issue.id;
-      if (!map.has(k)) map.set(k, { issue: context ? null : issueById[u._issue.id], sample: u, module_id: u.module_id, algs: new Set(), apis: new Set(), locs: [] });
+      if (!map.has(k)) map.set(k, { issue: context ? null : issueById[u._issue.id], sample: u, module_id: u.module_id, algs: new Set(), apis: new Set(), protocols: new Set(), locs: [] });
       const g = map.get(k);
       g.algs.add(u.algorithm);
+      g.protocols.add(_pqcProtocol(u));
       if (u.api !== u.algorithm) g.apis.add(u.api);
       g.locs.push({ path: u.file_path, line: u.line_number });
     }
@@ -6944,13 +7002,14 @@ function buildPqcPanel(r) {
            <span class="text-xs text-gray-400">${esc(PQC_IMPACT[g.issue.impact].label)}</span>`
         : `<span class="inline-block px-2 py-0.5 bg-gray-500/10 text-gray-300 border-gray-500/20 text-xs rounded border font-medium">${esc(g.sample.family)} · ${esc(PQC_PURPOSE_LABEL[g.sample.purpose] || g.sample.purpose)}</span>`;
       const text = g.issue ? _pqcIssueDescription(g.issue) : _pqcContextExplain(g.sample);
+      const protocols = [...g.protocols].map(p => `<span class="inline-block px-1.5 py-0.5 text-[11px] rounded border border-gray-500/30 text-gray-300">${esc(p)}</span>`).join(' ');
       const border = g.issue ? (g.issue.impact === 'review' ? 'border-sky-500/20' : 'border-red-500/20') : 'border-dark-border';
       const bg = g.issue ? (g.issue.impact === 'review' ? 'bg-sky-500/5' : 'bg-red-500/5') : 'bg-dark-bg/30';
       return `
         <div class="rounded-lg border ${border} overflow-hidden">
           <div class="px-4 py-3 ${bg} flex items-start justify-between gap-4">
             <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-2 mb-1.5 flex-wrap">${head}</div>
+              <div class="flex items-center gap-2 mb-1.5 flex-wrap">${head}${protocols}</div>
               <p class="text-xs text-gray-300 leading-relaxed">${esc(text)}</p>
               <div class="text-[11px] text-gray-500 mt-1.5">
                 <span class="font-mono text-gray-400">${[...g.algs].map(esc).join(', ')}</span>
@@ -7024,7 +7083,7 @@ function buildPqcPanel(r) {
   return `
     <div class="mb-5 flex items-center gap-3 rounded-lg border border-dark-border bg-dark-surface px-4 py-3">
       ${facetBadge(status, PQC_STATUS_TIP[status])}
-      <div class="text-sm text-gray-300">${esc(statusText)}</div>
+      <div class="text-sm text-gray-300">${esc(statusText)}${_pqcPlatformDeprecated(r) ? `<div class="text-xs text-gray-500 mt-0.5">${esc(PQC_PLATFORM_DEPRECATED_TIP)}</div>` : ''}</div>
       <div class="ml-auto text-xs text-gray-500 max-w-md text-right">${esc(PQC_NOTE)}</div>
     </div>
     <div class="flex gap-4 items-start">
