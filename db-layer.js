@@ -454,6 +454,25 @@ class DatabaseLayer {
       ORDER BY name, version`);
   }
 
+  // CBOMs (pkg/cbom): one CycloneDX 1.7 file per module package. The list
+  // leaves out the content, so a page that only shows the download action
+  // stays cheap; getCryptoBOM reads one file when the user downloads it.
+  // Databases written before the export have no crypto_boms table.
+  getCryptoBOMList() {
+    if (!this._tableExists('crypto_boms')) return [];
+    return this.query(`
+      SELECT b.id, b.component_id, b.module_id, b.file_name, m.name AS module_name
+      FROM crypto_boms b
+      LEFT JOIN modules m ON m.id = b.module_id
+      ORDER BY b.component_id, b.file_name`);
+  }
+
+  getCryptoBOM(id) {
+    if (!this._tableExists('crypto_boms')) return null;
+    const rows = this.query(`SELECT file_name, content FROM crypto_boms WHERE id = ?`, [id]);
+    return rows.length ? rows[0] : null;
+  }
+
   // Components the page reasons about: every component whose package carries
   // Java (the only code the inventory reads), with listing metadata.
   getCryptoComponents() {

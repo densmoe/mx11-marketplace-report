@@ -3283,6 +3283,7 @@ function buildHeroSection(comp, widgets, modules) {
     comp.git_hub_url ? extLinkPill(comp.git_hub_url, 'GitHub')            : '',
     comp.demo_url    ? extLinkPill(comp.demo_url, 'Live demo')            : '',
     comp.video_url   ? extLinkPill(comp.video_url, 'Video')              : '',
+    cbomDownloadPills(comp.id),
   ].filter(Boolean).join('');
 
   // Compact at-a-glance facts line — only the parts that exist.
@@ -6372,7 +6373,7 @@ const PQC_STATUS_TIP = {
   breaking: 'Uses quantum-vulnerable cryptography',
   warning: 'Chooses an algorithm at runtime: needs review',
   compatible: 'Scanned: no quantum-vulnerable cryptography found in its Java code',
-  na: 'No Java code: not scanned',
+  na: 'No Java code. The scan checks Java only, so this package has nothing to check.',
 };
 const PQC_STATUS_RANK = { breaking: 0, warning: 1, compatible: 2, na: 3 };
 
@@ -6453,10 +6454,52 @@ function _teamCell(c) {
     : '<span class="text-gray-600 text-xs">—</span>';
 }
 
+// ── CBOM download (pkg/cbom) ────────────────────────────────────────────────
+// Every module package has a CycloneDX 1.7 CBOM in the crypto_boms table. The
+// list holds no content; downloadCBOM reads one file and saves it through a
+// Blob URL, which works on GitLab Pages and from file:// alike. The public
+// build empties the table, so no download action shows there.
+let _cbomByComp = null;
+function _cbomsOf(componentId) {
+  if (!_cbomByComp) {
+    _cbomByComp = {};
+    for (const b of dbLayer.getCryptoBOMList()) (_cbomByComp[b.component_id] = _cbomByComp[b.component_id] || []).push(b);
+  }
+  return _cbomByComp[componentId] || [];
+}
+function downloadCBOM(id) {
+  const b = dbLayer.getCryptoBOM(id);
+  if (!b) return;
+  const url = URL.createObjectURL(new Blob([b.content], { type: 'application/vnd.cyclonedx+json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = b.file_name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const _CBOM_ICON = `<svg class="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V4"/></svg>`;
+// Hero action: one button per module package of the component (nearly always one).
+function cbomDownloadPills(componentId) {
+  const list = _cbomsOf(componentId);
+  return list.map(b => `<button type="button" onclick="downloadCBOM(${b.id})" title="Download ${esc(b.file_name)}: the CycloneDX 1.7 cryptography bill of materials of this package"
+    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm border border-dark-border bg-dark-bg/40 text-gray-200 hover:text-white hover:border-mx-blue/50 transition-colors">
+    ${_CBOM_ICON}Download CBOM${list.length > 1 ? ` (${esc(b.module_name || b.file_name)})` : ''}</button>`).join('');
+}
+function _cbomCell(c) {
+  const list = _cbomsOf(c.id);
+  if (!list.length) return '<span class="text-gray-600 text-xs">—</span>';
+  return list.map(b => `<button type="button" onclick="event.stopPropagation(); downloadCBOM(${b.id})" title="Download ${esc(b.file_name)}"
+    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-dark-border text-xs text-gray-300 hover:text-white hover:border-mx-blue/50">${_CBOM_ICON}JSON</button>`).join(' ');
+}
+
 Object.assign(COMPONENT_COLUMNS, {
+  cbom:       { label: 'CBOM', title: 'Download the CycloneDX 1.7 CBOM of the package', render: c => _cbomCell(c) },
   pqc:        { label: 'PQC', badge: true, filterKey: 'pqc', filterOpts: 'pqc', title: 'Any quantum-vulnerable cryptography',
                 render: c => facetBadge(pqcStatus(c), PQC_STATUS_TIP[pqcStatus(c)]) },
-  pqcscan:    { label: 'PQC', badge: true, filterKey: 'pqcscan', filterOpts: 'pqcscan', title: 'Any quantum-vulnerable cryptography. "No findings" means the Java code was scanned and nothing was found.',
+  pqcscan:    { label: 'PQC', badge: true, filterKey: 'pqcscan', filterOpts: 'pqcscan', title: 'Any quantum-vulnerable cryptography. "No findings": the Java code was scanned and nothing was found. "No Java code": the package has no Java to scan.',
                 render: c => facetBadge(pqcStatus(c), PQC_STATUS_TIP[pqcStatus(c)]) },
   pqc_found:  { label: 'Found in', badge: true, filterKey: 'pqc_found', filterOpts: 'pqcfound',
                 title: 'Own: in the component\'s own modules. Bundled: in a copy of another Marketplace module.',
@@ -6477,6 +6520,7 @@ COLUMN_FILTER_OPTS.pqc = [
 COLUMN_FILTER_OPTS.pqcscan = [
   ...COLUMN_FILTER_OPTS.pqc,
   { value: 'compatible', label: 'No findings' },
+  { value: 'na',         label: 'No Java code' },
 ];
 COLUMN_FILTER_OPTS.pqcfound = [
   { value: 'own',     label: 'Own code' },
@@ -6494,16 +6538,13 @@ COLUMN_FILTER_OPTS.pqcreview = [
 
 // The Components page lists only packages with at least one PQC issue; a
 // package with no findings has nothing to act on. The Mendix & Siemens page
-// also lists the ones that were scanned clean, because a CBOM must cover
-// every module we ship, not only those with findings.
+// lists every module package, also those scanned clean and those without
+// Java, because a CBOM must cover every module we ship.
 function _pqcHasFindings(c) {
   const r = _pqcRec(c.id);
   return !!(r && r.issues.size);
 }
-function _pqcScanned(c) {
-  const r = _pqcRec(c.id);
-  return !!(r && r.hasJava);
-}
+function _pqcHasModule(c) { return !!_pqcRec(c.id); }
 const _pqcSupportAs = c => _pqcPlatformDeprecated(c) ? 'Platform' : null;
 
 const _pqcListSort = (a, b) =>
@@ -6515,13 +6556,13 @@ Object.assign(VIEW_CONFIGS, {
     scope: c => _pqcHasFindings(c), defaultSort: _pqcListSort, supportAs: _pqcSupportAs, hiddenHint: true,
     blurb: 'Marketplace components whose Java code uses quantum-vulnerable cryptography.',
     note: PQC_NOTE, tip: 'Tip: click a column header to filter. Hover a badge for details.',
-    columns: ['name', 'type', 'support', 'pqc', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps', 'updated'] },
-  'pqc-ours': { containerId: 'pqc-ours-view', title: 'Mendix & Siemens', noun: 'scanned package', nounPlural: 'scanned packages',
+    columns: ['name', 'type', 'support', 'pqc', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps', 'updated', 'cbom'] },
+  'pqc-ours': { containerId: 'pqc-ours-view', title: 'Mendix & Siemens', noun: 'module package', nounPlural: 'module packages',
     contentType: null, showTypeFilter: true, hideStatusFilter: true, detailTab: 'pqc',
-    scope: c => _pqcScanned(c) && _pqcIsOurs(c), defaultSort: _pqcListSort, supportAs: _pqcSupportAs, hiddenHint: true,
-    blurb: 'Components that Mendix or Siemens publish, or that an internal team owns. Packages without findings are listed too.',
+    scope: c => _pqcHasModule(c) && _pqcIsOurs(c), defaultSort: _pqcListSort, supportAs: _pqcSupportAs, hiddenHint: true,
+    blurb: 'Module packages that Mendix or Siemens publish, or that an internal team owns. Packages without findings or without Java code are listed too.',
     note: PQC_NOTE, tip: 'Tip: click a column header to filter. Hover a badge for details.',
-    columns: ['name', 'team', 'type', 'support', 'pqcscan', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps'] },
+    columns: ['name', 'team', 'type', 'support', 'pqcscan', 'pqc_exposure', 'pqc_forgery', 'pqc_trust', 'pqc_review', 'pqc_found', 'downloads', 'prodapps', 'cbom'] },
 });
 
 // ── Issues ───────────────────────────────────────────────────────────────────
@@ -7059,7 +7100,7 @@ function buildPqcPanel(r) {
     breaking: 'Uses quantum-vulnerable cryptography.',
     warning: 'Chooses an algorithm at runtime. Needs review.',
     compatible: 'No quantum-vulnerable cryptography found in its Java code.',
-    na: 'No Java code.',
+    na: 'No Java code. The scan checks Java only.',
   }[status];
 
   const libsHtml = r.libs.length ? card(`
@@ -7077,7 +7118,7 @@ function buildPqcPanel(r) {
     ${section('In its own code', 'bg-red-500', '', cards(ownIssues, false))}
     ${bundled}
     ${section('Other cryptography', 'bg-gray-500', 'Context, not issues.', cards(ownContext, true))}
-    ${!r.own.length && !r.bundled.length ? '<div class="text-center py-6 text-sm text-gray-500">No Java code in this package selects a cryptographic algorithm.</div>' : ''}
+    ${r.hasJava && !r.own.length && !r.bundled.length ? '<div class="text-center py-6 text-sm text-gray-500">No Java code in this package selects a cryptographic algorithm.</div>' : ''}
     ${r.libs.length ? section('Cryptography libraries', 'bg-gray-500', 'Context, not issues. A library says what a component could use, not what it does use.', libsHtml) : ''}`;
 
   return `
